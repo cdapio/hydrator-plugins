@@ -370,6 +370,7 @@ public class XMLReaderBatchSource extends ReferenceBatchSource<LongWritable, Obj
     }
 
     void validate(FailureCollector collector) {
+      validateLegacyXmlSecurityProperties(collector);
       if (!containsMacro(PATH) && Strings.isNullOrEmpty(path)) {
         collector.addFailure("Path cannot be empty.", null).withConfigProperty(PATH);
       }
@@ -417,16 +418,14 @@ public class XMLReaderBatchSource extends ReferenceBatchSource<LongWritable, Obj
         }
         // By default, the Hadoop FileInputFormat won't return any files when using a regex pattern unless the path
         // has globs in it. Checking for that scenario.
-        if (path.endsWith("/") ||
-          !(path.contains("*") || path.contains("?") || path.contains("{") || path.contains("["))) {
+        if (!containsMacro(PATH) && !Strings.isNullOrEmpty(path) && (path.endsWith("/") ||
+          !(path.contains("*") || path.contains("?") || path.contains("{") || path.contains("[")))) {
           collector.addFailure("When filtering with regular expressions, the path must " +
                                  "be a directory and leverage glob syntax.",
                                "Usually the folder path needs to end with '/*'.")
             .withConfigProperty(PATH).withConfigProperty(PATTERN);
         }
       }
-
-      validateLegacyXmlSecurityProperties(collector);
     }
   }
 }

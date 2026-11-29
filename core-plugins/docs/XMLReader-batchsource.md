@@ -37,7 +37,7 @@ will not be processed again on future runs of the pipeline.
 
 **Table Data Expiry Period (Days):** The amount of time (in days) to wait before clearing the table used to track processed filed. If omitted, data will not expire in the tracking table. Example: for `tableExpiryPeriod = 30`, data before 30 days is deleted from the table.
 
-Note: DTD declarations and external entity resolution are always disabled to prevent XML External Entity (XXE) vulnerabilities.
+**Note:** DTD declarations and external entity resolution are always disabled to prevent XML External Entity (XXE) vulnerabilities.
 
 
 Usage Notes

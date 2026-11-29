@@ -37,11 +37,16 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -143,8 +148,19 @@ public class XMLMultiParserTest {
 
     Assert.assertTrue("XXE payload must not emit records", emitter.getEmitted().isEmpty());
     Assert.assertEquals(1, emitter.getErrors().size());
+    InvalidEntry<StructuredRecord> invalidEntry = emitter.getErrors().get(0);
+    Assert.assertEquals(31, invalidEntry.getErrorCode());
+    Assert.assertEquals(input, invalidEntry.getInvalidRecord());
     Assert.assertEquals("Unable to parse the xml document. This record will be dropped.",
-                        emitter.getErrors().get(0).getErrorMsg());
+                        invalidEntry.getErrorMsg());
+
+    // Subsequent valid XML record still parses cleanly on the same parser instance
+    StructuredRecord validInput = StructuredRecord.builder(inputSchema)
+      .set("body", "<items><item><secret>clean</secret></item></items>")
+      .build();
+    parser.transform(validInput, emitter);
+    Assert.assertEquals(1, emitter.getEmitted().size());
+    Assert.assertEquals("clean", emitter.getEmitted().get(0).get("secret"));
   }
 
   @Test
@@ -169,6 +185,7 @@ public class XMLMultiParserTest {
     parser.initialize(new MockTransformContext("stage"));
     parser.transform(input, emitter);
 
+    Assert.assertTrue(emitter.getErrors().isEmpty());
     Assert.assertEquals(1, emitter.getEmitted().size());
     String value = emitter.getEmitted().get(0).get("secret");
     Assert.assertFalse("XInclude must not resolve external files",
@@ -182,7 +199,7 @@ public class XMLMultiParserTest {
     XMLMultiParser.Config config = new XMLMultiParser.Config("body", "UTF-8", "/items/item", schema.toString());
     setPluginProperties(config, ImmutableMap.of(
       XmlSecurityUtils.ENABLE_EXTERNAL_GENERAL_ENTITIES, "true",
-      XmlSecurityUtils.ENABLE_EXTERNAL_PARAMETER_ENTITIES, "true",
+      XmlSecurityUtils.ENABLE_EXTERNAL_PARAMETER_ENTITIES, "${paramEnt}",
       XmlSecurityUtils.LOAD_EXTERNAL_DTD, "true",
       XmlSecurityUtils.DISALLOW_DOCTYPE_DTD, "false"
     ));
@@ -215,12 +232,44 @@ public class XMLMultiParserTest {
     }
   }
 
-  private static StageSubmitterContext createMockStageSubmitterContext() {
-    FailureCollector collector = new MockFailureCollector();
-    return (StageSubmitterContext) Proxy.newProxyInstance(
-      StageSubmitterContext.class.getClassLoader(),
-      new Class<?>[]{StageSubmitterContext.class},
-      (proxy, method, args) -> "getFailureCollector".equals(method.getName()) ? collector : null);
+  @Test
+  public void testConfigSerializationAndMismatchedLegacyProperties() throws Exception {
+    Schema schema = Schema.recordOf("record", Schema.Field.of("name", Schema.of(Schema.Type.STRING)));
+    Schema inputSchema = Schema.recordOf("input", Schema.Field.of("body", Schema.of(Schema.Type.STRING)));
+    XMLMultiParser.Config config = new XMLMultiParser.Config("body", "UTF-8", "/items/item", schema.toString());
+    setPluginProperties(
+      config,
+      Collections.emptyMap(),
+      ImmutableMap.of(XmlSecurityUtils.ENABLE_EXTERNAL_GENERAL_ENTITIES, "${ext}"));
+
+    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+    try (ObjectOutputStream oos = new ObjectOutputStream(baos)) {
+      oos.writeObject(config);
+    }
+    XMLMultiParser.Config deserialized;
+    try (ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(baos.toByteArray()))) {
+      deserialized = (XMLMultiParser.Config) ois.readObject();
+    }
+
+    MockPipelineConfigurer configurer = new MockPipelineConfigurer(inputSchema);
+    new XMLMultiParser(deserialized).configurePipeline(configurer);
+    Assert.assertEquals(1, configurer.getStageConfigurer().getFailureCollector().getValidationFailures().size());
+  }
+
+  @Test
+  public void testInvalidXPathFailsValidation() {
+    Schema schema = Schema.recordOf("record", Schema.Field.of("name", Schema.of(Schema.Type.STRING)));
+    Schema inputSchema = Schema.recordOf("input", Schema.Field.of("body", Schema.of(Schema.Type.STRING)));
+    XMLMultiParser.Config config = new XMLMultiParser.Config("body", "UTF-8", "///[invalid", schema.toString());
+    MockPipelineConfigurer configurer = new MockPipelineConfigurer(inputSchema);
+    try {
+      new XMLMultiParser(config).configurePipeline(configurer);
+      Assert.fail("Expected ValidationException for invalid XPath");
+    } catch (ValidationException expected) {
+      Assert.assertEquals(1, expected.getFailures().size());
+      Assert.assertEquals("xPath",
+                          expected.getFailures().get(0).getCauses().get(0).getAttribute(CauseAttributes.STAGE_CONFIG));
+    }
   }
 
   @Test
@@ -230,9 +279,9 @@ public class XMLMultiParserTest {
     XMLMultiParser.Config config = new XMLMultiParser.Config("body", "UTF-8", "/items/item", schema.toString());
     setPluginProperties(config, ImmutableMap.of(
       XmlSecurityUtils.ENABLE_EXTERNAL_GENERAL_ENTITIES, "false",
-      XmlSecurityUtils.ENABLE_EXTERNAL_PARAMETER_ENTITIES, "false",
-      XmlSecurityUtils.LOAD_EXTERNAL_DTD, "false",
-      XmlSecurityUtils.DISALLOW_DOCTYPE_DTD, "true"
+      XmlSecurityUtils.ENABLE_EXTERNAL_PARAMETER_ENTITIES, " FALSE ",
+      XmlSecurityUtils.LOAD_EXTERNAL_DTD, "",
+      XmlSecurityUtils.DISALLOW_DOCTYPE_DTD, " TRUE "
     ));
 
     MockPipelineConfigurer configurer = new MockPipelineConfigurer(inputSchema);
@@ -249,13 +298,27 @@ public class XMLMultiParserTest {
     Assert.assertEquals("Burrito", emitter.getEmitted().get(0).get("name"));
   }
 
+  private static StageSubmitterContext createMockStageSubmitterContext() {
+    FailureCollector collector = new MockFailureCollector();
+    return (StageSubmitterContext) Proxy.newProxyInstance(
+      StageSubmitterContext.class.getClassLoader(),
+      new Class<?>[]{StageSubmitterContext.class},
+      (proxy, method, args) -> "getFailureCollector".equals(method.getName()) ? collector : null);
+  }
+
   private static void setPluginProperties(PluginConfig config, Map<String, String> props) throws Exception {
-    PluginProperties pluginProperties = PluginProperties.builder().addAll(props).build();
+    setPluginProperties(config, props, props);
+  }
+
+  private static void setPluginProperties(PluginConfig config, Map<String, String> resolvedProps,
+                                          Map<String, String> rawProps) throws Exception {
+    PluginProperties resolved = PluginProperties.builder().addAll(resolvedProps).build();
+    PluginProperties raw = PluginProperties.builder().addAll(rawProps).build();
     Field propertiesField = PluginConfig.class.getDeclaredField("properties");
     propertiesField.setAccessible(true);
-    propertiesField.set(config, pluginProperties);
+    propertiesField.set(config, resolved);
     Field rawPropertiesField = PluginConfig.class.getDeclaredField("rawProperties");
     rawPropertiesField.setAccessible(true);
-    rawPropertiesField.set(config, pluginProperties);
+    rawPropertiesField.set(config, raw);
   }
 }

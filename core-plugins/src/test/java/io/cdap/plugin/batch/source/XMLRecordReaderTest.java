@@ -28,11 +28,17 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import java.io.File;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.xml.stream.XMLStreamException;
 
 /**
@@ -56,7 +62,6 @@ public class XMLRecordReaderTest {
   }
 
   @Test
-  @SuppressWarnings("deprecation")
   public void testBlocksXxeEvenWhenLegacyHadoopConfKeysEnabled() throws Exception {
     File secretFile = tmpFolder.newFile("reader-secret.txt");
     Files.write(secretFile.toPath(), "READER_SECRET_TOKEN".getBytes(StandardCharsets.UTF_8));
@@ -81,7 +86,7 @@ public class XMLRecordReaderTest {
   }
 
   @Test
-  public void testBlocksExternalDtdAndEntityExpansion() throws Exception {
+  public void testBlocksInternalEntityExpansion() throws Exception {
     File xmlFile = tmpFolder.newFile("billion-laughs.xml");
     String dtdXml = "<?xml version=\"1.0\"?>"
       + "<!DOCTYPE catalog [<!ENTITY lol \"lol\"><!ENTITY lol2 \"&lol;&lol;\">]>"
@@ -95,23 +100,61 @@ public class XMLRecordReaderTest {
       Assert.assertTrue("Expected XMLStreamException cause, got: " + expected.getCause(),
                         expected.getCause() instanceof XMLStreamException);
     }
+  }
 
+  @Test
+  public void testBlocksExternalDtdAndDoctypeWithoutEntityRef() throws Exception {
     File externalDtdFile = tmpFolder.newFile("external.dtd");
     Files.write(externalDtdFile.toPath(),
                 "<!ELEMENT catalog ANY><!ENTITY ext \"EXTERNAL_DTD_CONTENT\">".getBytes(StandardCharsets.UTF_8));
     File extXmlFile = tmpFolder.newFile("external-dtd.xml");
     String extDtdXml = "<?xml version=\"1.0\"?>"
       + "<!DOCTYPE catalog SYSTEM \"" + externalDtdFile.toURI() + "\">"
-      + "<catalog><book><title>&ext;</title></book></catalog>";
+      + "<catalog><book><title>plain</title></book></catalog>";
     Files.write(extXmlFile.toPath(), extDtdXml.getBytes(StandardCharsets.UTF_8));
 
     try {
       readAllRecords(extXmlFile, "/catalog/book/title", true);
-      Assert.fail("Expected IllegalArgumentException when parsing XML with external DTD");
+      Assert.fail("Expected IllegalArgumentException when parsing XML with DOCTYPE declaration");
     } catch (IllegalArgumentException expected) {
       Assert.assertTrue("Expected XMLStreamException cause, got: " + expected.getCause(),
                         expected.getCause() instanceof XMLStreamException);
       Assert.assertFalse(expected.getMessage() != null && expected.getMessage().contains("EXTERNAL_DTD_CONTENT"));
+    }
+  }
+
+  @Test
+  public void testBlindExternalDtdDoesNotOpenNetworkConnection() throws Exception {
+    AtomicBoolean connected = new AtomicBoolean(false);
+    try (ServerSocket serverSocket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+      serverSocket.setSoTimeout(500);
+      Thread acceptThread = new Thread(() -> {
+        try (Socket ignored = serverSocket.accept()) {
+          connected.set(true);
+        } catch (SocketTimeoutException ignored) {
+          // expected: no outbound request made
+        } catch (IOException ignored) {
+          // socket closed on teardown
+        }
+      });
+      acceptThread.start();
+
+      File xmlFile = tmpFolder.newFile("blind-ssrf.xml");
+      String ssrfXml = "<?xml version=\"1.0\"?>"
+        + "<!DOCTYPE catalog SYSTEM \"http://127.0.0.1:" + serverSocket.getLocalPort() + "/evil.dtd\">"
+        + "<catalog><book><title>plain</title></book></catalog>";
+      Files.write(xmlFile.toPath(), ssrfXml.getBytes(StandardCharsets.UTF_8));
+
+      try {
+        readAllRecords(xmlFile, "/catalog/book/title", true);
+        Assert.fail("Expected IllegalArgumentException for external DOCTYPE SSRF payload");
+      } catch (IllegalArgumentException expected) {
+        Assert.assertTrue(expected.getCause() instanceof XMLStreamException);
+      }
+
+      serverSocket.close();
+      acceptThread.join(2000);
+      Assert.assertFalse("XMLRecordReader must not open outbound connections for external DTDs", connected.get());
     }
   }
 

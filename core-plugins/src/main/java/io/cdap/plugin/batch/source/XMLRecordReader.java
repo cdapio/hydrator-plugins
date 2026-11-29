@@ -109,12 +109,18 @@ public class XMLRecordReader extends RecordReader<LongWritable, Map<String, Stri
     XMLInputFactory factory = XMLInputFactory.newInstance();
     factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
     factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+    if (factory.isPropertySupported(XMLConstants.FEATURE_SECURE_PROCESSING)) {
+      factory.setProperty(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+    }
     if (factory.isPropertySupported(XMLConstants.ACCESS_EXTERNAL_DTD)) {
       factory.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "");
     }
     if (factory.isPropertySupported(XMLConstants.ACCESS_EXTERNAL_SCHEMA)) {
       factory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
     }
+    factory.setXMLResolver((publicID, systemID, baseURI, namespace) -> {
+      throw new XMLStreamException("External entity resolution is disabled.");
+    });
     fdDataInputStream = fs.open(file);
     availableBytes = split.getLength();
     try {
@@ -194,6 +200,8 @@ public class XMLRecordReader extends RecordReader<LongWritable, Map<String, Stri
             }
             nodeLevel--;
             break;
+          case XMLStreamConstants.DTD:
+            throw new XMLStreamException("DOCTYPE declarations are disallowed.");
           case XMLStreamConstants.START_DOCUMENT:
             break;
         }

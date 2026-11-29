@@ -38,7 +38,7 @@ Example : ``<field-name>:<data-type>``
 
 **failOnArray:** Whether to allow xpaths that are arrays. If false, the first element will be chosen. Defaults to false.
 
-Note: DTD declarations, external entity resolution, and XInclude are always disabled to prevent XML External Entity (XXE) vulnerabilities.
+**Note:** DTD declarations, external entity resolution, and XInclude are always disabled to prevent XML External Entity (XXE) vulnerabilities.
 
 Example
 -------

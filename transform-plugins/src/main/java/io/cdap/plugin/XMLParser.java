@@ -52,6 +52,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.OutputKeys;
 import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerException;
+import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
 import javax.xml.xpath.XPath;
@@ -72,6 +73,9 @@ public class XMLParser extends Transform<StructuredRecord, StructuredRecord> {
   private final Config config;
   private Schema outSchema;
   private Map<String, String> xPathMapping = new HashMap<>();
+  private transient DocumentBuilderFactory builderFactory;
+  private transient XPathFactory xpathFactory;
+  private transient TransformerFactory transformerFactory;
 
   // Required only for testing.
   public XMLParser(Config config) {
@@ -117,6 +121,9 @@ public class XMLParser extends Transform<StructuredRecord, StructuredRecord> {
     xPathMapping = getXPathMapping(collector);
     XmlSecurityUtils.validateLegacyXmlSecurityProperties(config, collector);
     collector.getOrThrowException();
+    builderFactory = XmlSecurityUtils.createSecureDocumentBuilderFactory();
+    xpathFactory = XmlSecurityUtils.createSecureXPathFactory();
+    transformerFactory = XmlSecurityUtils.createSecureTransformerFactory();
   }
 
   /**
@@ -178,10 +185,8 @@ public class XMLParser extends Transform<StructuredRecord, StructuredRecord> {
     try {
       InputSource source = new InputSource(new StringReader((String) input.get(config.inputField)));
       source.setEncoding(config.encoding);
-      DocumentBuilderFactory builderFactory = XmlSecurityUtils.createSecureDocumentBuilderFactory();
       DocumentBuilder documentBuilder = builderFactory.newDocumentBuilder();
       Document document = documentBuilder.parse(source);
-      XPathFactory xpathFactory = XmlSecurityUtils.createSecureXPathFactory();
       XPath xpath = xpathFactory.newXPath();
       StructuredRecord.Builder builder = StructuredRecord.builder(outSchema);
       for (Schema.Field field : outSchema.getFields()) {
@@ -256,7 +261,7 @@ public class XMLParser extends Transform<StructuredRecord, StructuredRecord> {
   private String nodeToString(Node node) {
     StringWriter stringWriter = new StringWriter();
     try {
-      Transformer transformer = XmlSecurityUtils.createSecureTransformerFactory().newTransformer();
+      Transformer transformer = transformerFactory.newTransformer();
       transformer.setOutputProperty(OutputKeys.OMIT_XML_DECLARATION, "yes");
       transformer.setOutputProperty(OutputKeys.INDENT, "no");
       transformer.transform(new DOMSource(node), new StreamResult(stringWriter));

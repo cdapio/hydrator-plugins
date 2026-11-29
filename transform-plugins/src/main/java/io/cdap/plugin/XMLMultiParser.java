@@ -50,9 +50,9 @@ import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.xpath.XPathConstants;
-import javax.xml.xpath.XPathException;
 import javax.xml.xpath.XPathExpression;
 import javax.xml.xpath.XPathExpressionException;
+import javax.xml.xpath.XPathFactoryConfigurationException;
 
 /**
  * Parses XML Event using XPath.
@@ -67,7 +67,7 @@ public class XMLMultiParser extends Transform<StructuredRecord, StructuredRecord
   private static final String XPATH = "xPath";
 
   private final Config config;
-  private DocumentBuilderFactory builderFactory;
+  private transient DocumentBuilderFactory builderFactory;
   private Schema schema;
   private XPathExpression xPathExpression;
   private Set<String> fieldNames;
@@ -100,9 +100,9 @@ public class XMLMultiParser extends Transform<StructuredRecord, StructuredRecord
   public void initialize(TransformContext context) throws Exception {
     super.initialize(context);
     FailureCollector collector = getContext().getFailureCollector();
+    XmlSecurityUtils.validateLegacyXmlSecurityProperties(config, collector);
     schema = config.getSchema(collector);
     xPathExpression = config.getXPathExpression(collector);
-    XmlSecurityUtils.validateLegacyXmlSecurityProperties(config, collector);
     collector.getOrThrowException();
     fieldNames = new HashSet<>();
     builderFactory = XmlSecurityUtils.createSecureDocumentBuilderFactory();
@@ -124,9 +124,7 @@ public class XMLMultiParser extends Transform<StructuredRecord, StructuredRecord
       source.setEncoding(config.encoding);
       Document document;
       try {
-        DocumentBuilderFactory factory = builderFactory != null
-          ? builderFactory : XmlSecurityUtils.createSecureDocumentBuilderFactory();
-        DocumentBuilder documentBuilder = factory.newDocumentBuilder();
+        DocumentBuilder documentBuilder = builderFactory.newDocumentBuilder();
         document = documentBuilder.parse(source);
       } catch (ParserConfigurationException e) {
         // shouldn't happen
@@ -203,6 +201,7 @@ public class XMLMultiParser extends Transform<StructuredRecord, StructuredRecord
     }
 
     public void validate(@Nullable Schema inputSchema, FailureCollector collector) {
+      XmlSecurityUtils.validateLegacyXmlSecurityProperties(this, collector);
       if (inputSchema != null && !containsMacro(FIELD)) {
         Schema.Field parseField = inputSchema.getField(field);
         if (parseField == null) {
@@ -225,14 +224,14 @@ public class XMLMultiParser extends Transform<StructuredRecord, StructuredRecord
             .withOutputSchemaField(field.getName());
         }
       }
-
-      XmlSecurityUtils.validateLegacyXmlSecurityProperties(this, collector);
     }
 
     public XPathExpression getXPathExpression(FailureCollector collector) {
       try {
         return XmlSecurityUtils.createSecureXPathFactory().newXPath().compile(xPath);
-      } catch (XPathException e) {
+      } catch (XPathFactoryConfigurationException e) {
+        throw new IllegalStateException("Failed to configure secure XPathFactory.", e);
+      } catch (XPathExpressionException e) {
         collector.addFailure(String.format("Failed to compile xpath: %s", xPath), null)
           .withConfigProperty(XPATH);
         throw collector.getOrThrowException();

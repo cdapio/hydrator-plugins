@@ -27,7 +27,7 @@ children of the elements referenced by the XPath. For example: /rss/channel/item
 **schema:** The schema of records to output. Each field in the schema must be a child of the XML element referenced by
 the XPath. Currently only simply types are supported.
 
-Note: DTD declarations, external entity resolution, and XInclude are always disabled to prevent XML External Entity (XXE) vulnerabilities.
+**Note:** DTD declarations, external entity resolution, and XInclude are always disabled to prevent XML External Entity (XXE) vulnerabilities.
 
 Conditions
 ----------
