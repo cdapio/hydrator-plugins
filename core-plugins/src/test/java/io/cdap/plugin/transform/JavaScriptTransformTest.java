@@ -22,25 +22,35 @@ import com.google.common.collect.Lists;
 import io.cdap.cdap.api.common.Bytes;
 import io.cdap.cdap.api.data.format.StructuredRecord;
 import io.cdap.cdap.api.data.schema.Schema;
+import io.cdap.cdap.api.exception.ErrorType;
+import io.cdap.cdap.api.exception.ProgramFailureException;
 import io.cdap.cdap.etl.api.InvalidEntry;
 import io.cdap.cdap.etl.api.Lookup;
 import io.cdap.cdap.etl.api.LookupConfig;
+import io.cdap.cdap.etl.api.LookupProvider;
 import io.cdap.cdap.etl.api.LookupTableConfig;
 import io.cdap.cdap.etl.api.Transform;
+import io.cdap.cdap.etl.api.TransformContext;
+import io.cdap.cdap.etl.api.action.SettableArguments;
+import io.cdap.cdap.etl.api.validation.CauseAttributes;
+import io.cdap.cdap.etl.api.validation.ValidationException;
 import io.cdap.cdap.etl.mock.common.MockEmitter;
 import io.cdap.cdap.etl.mock.common.MockLookupProvider;
 import io.cdap.cdap.etl.mock.common.MockPipelineConfigurer;
 import io.cdap.cdap.etl.mock.transform.MockTransformContext;
 import org.junit.Assert;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import javax.script.ScriptException;
 
 /**
  * Test case for {@link JavaScriptTransform}.
@@ -434,5 +444,459 @@ public class JavaScriptTransformTest {
     Assert.assertEquals(input.getDecimal("pie"), output.getDecimal("pie"));
     Assert.assertEquals(input.getDecimal("int_pie"), output.getDecimal("int_pie"));
     Assert.assertEquals(input.getDecimal("long_pie"), output.getDecimal("long_pie"));
+  }
+
+  @Test
+  public void testPreviewAllowsSafeStandardLibraryClasses() throws Exception {
+    String dataTypesAndStringsScript =
+      "function transform(input, emitter, context) {\n" +
+        "  var JBoolean = Java.type('java.lang.Boolean'), JByte = Java.type('java.lang.Byte');\n" +
+        "  var JChar = Java.type('java.lang.Character'), JDouble = Java.type('java.lang.Double');\n" +
+        "  var JFloat = Java.type('java.lang.Float'), JInt = Java.type('java.lang.Integer');\n" +
+        "  var JLong = Java.type('java.lang.Long'), JShort = Java.type('java.lang.Short');\n" +
+        "  var JString = Java.type('java.lang.String'), SB = Java.type('java.lang.StringBuilder');\n" +
+        "  var SJ = Java.type('java.util.StringJoiner');\n" +
+        "  var out = [\n" +
+        "    JBoolean.valueOf('true'), JByte.parseByte('7'), JChar.toUpperCase(97),\n" +
+        "    JDouble.parseDouble('3.5'), JFloat.parseFloat('1.5'), JInt.parseInt('42'),\n" +
+        "    JLong.parseLong('9007199254740993'), JShort.parseShort('12'),\n" +
+        "    new JString('hi').toUpperCase(), new SB('a').append('b').toString(),\n" +
+        "    new SJ(',').add('x').add('y').toString()\n" +
+        "  ];\n" +
+        "  emitter.emit({ 'stringField': out.join('|') });\n" +
+        "}";
+    Assert.assertEquals(
+      "true|7|65|3.5|1.5|42|9007199254740993|12|HI|ab|x,y",
+      runTransform(dataTypesAndStringsScript, null, new PreviewMockTransformContext(), STRING_RECORD)
+        .getEmitted().get(0).get("stringField"));
+
+    String mathTimeAndUtilsScript =
+      "function transform(input, emitter, context) {\n" +
+        "  var JMath = Java.type('java.lang.Math');\n" +
+        "  var BD = Java.type('java.math.BigDecimal'), BI = Java.type('java.math.BigInteger');\n" +
+        "  var MC = Java.type('java.math.MathContext'), RM = Java.type('java.math.RoundingMode');\n" +
+        "  var ZDT = Java.type('java.time.ZonedDateTime'), LD = Java.type('java.time.LocalDate');\n" +
+        "  var LT = Java.type('java.time.LocalTime'), LDT = Java.type('java.time.LocalDateTime');\n" +
+        "  var ODT = Java.type('java.time.OffsetDateTime'), Instant = Java.type('java.time.Instant');\n" +
+        "  var ZoneId = Java.type('java.time.ZoneId'), ZoneOffset = Java.type('java.time.ZoneOffset');\n" +
+        "  var Duration = Java.type('java.time.Duration'), Period = Java.type('java.time.Period');\n" +
+        "  var DTF = Java.type('java.time.format.DateTimeFormatter');\n" +
+        "  var ChronoUnit = Java.type('java.time.temporal.ChronoUnit');\n" +
+        "  var Arrays = Java.type('java.util.Arrays'), Collections = Java.type('java.util.Collections');\n" +
+        "  var UUID = Java.type('java.util.UUID'), Base64 = Java.type('java.util.Base64');\n" +
+        "  var JString = Java.type('java.lang.String');\n" +
+        "  var b64 = Base64.getEncoder().encodeToString(new JString('hello world').getBytes('UTF-8'));\n" +
+        "  var decStr = new JString(Base64.getDecoder().decode(b64), 'UTF-8');\n" +
+        "  var out = [\n" +
+        "    JMath.abs(-42),\n" +
+        "    new BD('0.1').add(new BD('0.2')).toPlainString(),\n" +
+        "    new BD('10').divide(new BD('3'), new MC(4, RM.HALF_UP)).toPlainString(),\n" +
+        "    new BI('12345678901234567890').add(BI.ONE).toString(),\n" +
+        "    Instant.parse('2026-01-15T12:00:00Z').atZone(ZoneId.of('Asia/Kolkata'))" +
+        ".format(DTF.ofPattern('yyyy-MM-dd HH:mm XXX')),\n" +
+        "    ZDT.parse('2026-01-15T12:00:00+05:30').withZoneSameInstant(ZoneOffset.UTC).toLocalTime().toString(),\n" +
+        "    ODT.parse('2026-01-15T12:00:00+05:30').getOffset().toString(),\n" +
+        "    LT.of(14, 30).toString(),\n" +
+        "    LDT.of(2026, 1, 15, 10, 30).toString(),\n" +
+        "    ChronoUnit.DAYS.between(LD.of(2026, 1, 1), LD.of(2026, 1, 11)),\n" +
+        "    Period.between(LD.of(2026, 1, 1), LD.of(2026, 3, 1)).getMonths(),\n" +
+        "    Duration.between(Instant.parse('2026-01-01T00:00:00Z')," +
+        " Instant.parse('2026-01-11T00:00:00Z')).toDays(),\n" +
+        "    Arrays.asList('a', 'b').size(),\n" +
+        "    Collections.singletonMap('k', 'v').get('k'),\n" +
+        "    UUID.fromString('550e8400-e29b-41d4-a716-446655440000').version(),\n" +
+        "    UUID.randomUUID().toString().length(),\n" +
+        "    b64, decStr\n" +
+        "  ];\n" +
+        "  emitter.emit({ 'stringField': out.join('|') });\n" +
+        "}";
+    Assert.assertEquals(
+      "42|0.3|3.333|12345678901234567891|2026-01-15 17:30 +05:30|06:30|+05:30|14:30|2026-01-15T10:30"
+        + "|10|2|10|2|v|4|36|aGVsbG8gd29ybGQ=|hello world",
+      runTransform(mathTimeAndUtilsScript, null, new PreviewMockTransformContext(), STRING_RECORD)
+        .getEmitted().get(0).get("stringField"));
+  }
+
+  @Test
+  public void testPreviewBlocksDisallowedJavaClasses() throws Exception {
+    Map<String, String> blockedCases = ImmutableMap.<String, String>builder()
+      .put("Java.type('java.net.URL')", "java.net.URL")
+      .put("new java.net.URL('http://169.254.169.254/')", "java.net.URL")
+      .put("new Packages.java.lang.ProcessBuilder(['echo', 'hi'])", "java.lang.ProcessBuilder")
+      .put("java.lang.Runtime.getRuntime()", "java.lang.Runtime")
+      .put("Java.type('java.lang.Runtime').getRuntime().availableProcessors()", "java.lang.Runtime")
+      .put("Java.type('java.lang.System').getProperty('java.version')", "java.lang.System")
+      .put("new (Java.type('java.io.File'))('/tmp').getPath()", "java.io.File")
+      .put("Java.type('java.nio.file.Files')", "java.nio.file.Files")
+      .put("Java.type('javax.script.ScriptEngineManager')", "javax.script.ScriptEngineManager")
+      .put("new (Java.type('java.net.URL[]'))(1).length", "java.net.URL")
+      .put("Java.type('java.security.MessageDigest').getInstance('SHA-256')", "java.security.MessageDigest")
+      .put("Java.type('javax.crypto.Mac').getInstance('HmacSHA256')", "javax.crypto.Mac")
+      .put("new (Java.type('java.security.SecureRandom'))()", "java.security.SecureRandom")
+      .put("Java.type('java.util.TimeZone').getDefault()", "java.util.TimeZone")
+      .put("Java.type('java.util.Locale').getDefault()", "java.util.Locale")
+      .put("new (Java.type('java.util.HashMap'))()", "java.util.HashMap")
+      .put("Java.type('java.net.URLEncoder').encode('a b', 'UTF-8')", "java.net.URLEncoder")
+      .put("Java.type('java.util.regex.Pattern').compile('a')", "java.util.regex.Pattern")
+      .build();
+
+    for (Map.Entry<String, String> entry : blockedCases.entrySet()) {
+      String script = "function transform(input, emitter, context) { input.stringField = String("
+        + entry.getKey() + "); emitter.emit(input); }";
+      assertPreviewBlockedClass(script, entry.getValue());
+    }
+  }
+
+  @Test
+  public void testPreviewTopLevelInitErrors() {
+    ValidationException classErr = Assert.assertThrows(
+      ValidationException.class,
+      () -> initializeTransform(
+        "var URL = Java.type('java.net.URL');\nfunction transform(i, e, c) { e.emit(i); }",
+        null, new PreviewMockTransformContext()));
+    Assert.assertEquals(ErrorType.USER, classErr.getErrorType());
+    assertHasFailureForConfigProperty(classErr, "script");
+    Assert.assertTrue(classErr.getMessage().contains("java.net.URL"));
+    Assert.assertTrue(classErr.getMessage().toLowerCase(Locale.ROOT).contains("not allowed during pipeline preview"));
+
+    ValidationException reflErr = Assert.assertThrows(
+      ValidationException.class,
+      () -> initializeTransform(
+        "new (Java.type('java.math.BigDecimal'))('1').getClass().getClassLoader();\n"
+          + "function transform(i, e, c) { e.emit(i); }",
+        null, new PreviewMockTransformContext()));
+    Assert.assertEquals(ErrorType.USER, reflErr.getErrorType());
+    assertHasFailureForConfigProperty(reflErr, "script");
+    String reflLower = reflErr.getMessage().toLowerCase(Locale.ROOT);
+    Assert.assertTrue("Expected Nashorn reflection error, got: " + reflErr.getMessage(),
+                      reflLower.contains("reflection") && reflLower.contains("class filter"));
+
+    Assert.assertThrows(
+      NumberFormatException.class,
+      () -> initializeTransform(
+        "new (Java.type('java.math.BigDecimal'))('not-a-number');\nfunction transform(i, e, c) { e.emit(i); }",
+        null, new PreviewMockTransformContext()));
+  }
+
+  @Test
+  public void testConfigurePipelineCompilesSyntaxWithoutExecutingScript() {
+    // Top-level non-allowlisted Java classes compile cleanly so production deploys are not broken.
+    MockPipelineConfigurer configurer = new MockPipelineConfigurer(STRING_SCHEMA, Collections.emptyMap());
+    new JavaScriptTransform(new JavaScriptTransform.Config(
+      "var P = Java.type('java.util.regex.Pattern');\n"
+        + "var M = Java.type('java.util.HashMap');\n"
+        + "function transform(i, e, c) { e.emit(i); }", null, null))
+      .configurePipeline(configurer);
+    Assert.assertEquals(STRING_SCHEMA, configurer.getOutputSchema());
+
+    // Top-level infinite loop does not execute during configurePipeline().
+    MockPipelineConfigurer loopConfigurer = new MockPipelineConfigurer(STRING_SCHEMA, Collections.emptyMap());
+    new JavaScriptTransform(new JavaScriptTransform.Config(
+      "while (true) {}\nfunction transform(i, e, c) { e.emit(i); }", null, null))
+      .configurePipeline(loopConfigurer);
+    Assert.assertEquals(STRING_SCHEMA, loopConfigurer.getOutputSchema());
+
+    // JavaScript syntax errors are still caught and reported on the script config property.
+    ValidationException syntaxErr = Assert.assertThrows(
+      ValidationException.class,
+      () -> new JavaScriptTransform(new JavaScriptTransform.Config(
+        "function transform( { broken", null, null))
+        .configurePipeline(new MockPipelineConfigurer(STRING_SCHEMA, Collections.emptyMap())));
+    assertHasFailureForConfigProperty(syntaxErr, "script");
+
+    // Invalid output schema is still caught and reported on the schema config property.
+    ValidationException schemaErr = Assert.assertThrows(
+      ValidationException.class,
+      () -> new JavaScriptTransform(new JavaScriptTransform.Config(
+        "function transform(i, e, c) { e.emit(i); }", "{not-json", null))
+        .configurePipeline(new MockPipelineConfigurer(STRING_SCHEMA, Collections.emptyMap())));
+    assertHasFailureForConfigProperty(schemaErr, "schema");
+  }
+
+  @Test
+  public void testPreviewSealsLoggerAndArgumentsHostObjects() throws Exception {
+    // Confirm the test JVM uses Logback underneath so logger-facade tests are non-vacuous.
+    Assert.assertNotNull(LoggerFactory.getLogger(JavaScriptTransform.class).getClass().getMethod("getLoggerContext"));
+
+    assertPreviewBlockedWithMessage(
+      "function transform(i, e, c) { c.getLogger().getLoggerContext(); e.emit(i); }",
+      "getLoggerContext");
+    assertPreviewBlockedWithMessage(
+      "function transform(i, e, c) { c.getLogger().detachAndStopAllAppenders(); e.emit(i); }",
+      "detachAndStopAllAppenders");
+
+    PreviewMockTransformContext setCtx = new PreviewMockTransformContext(
+      "preview.stage", ImmutableMap.of("multiplier", "5"), new MockLookupProvider(TEST_LOOKUP));
+    Assert.assertTrue("Expected mutable SettableArguments in mock context",
+                      setCtx.getArguments() instanceof SettableArguments);
+
+    JavaScriptTransform setTransform = initializeTransform(
+      "function transform(i, e, c) { c.getArguments().set('k', 'v'); e.emit(i); }", null, setCtx);
+    ProgramFailureException setErr = Assert.assertThrows(
+      ProgramFailureException.class, () -> setTransform.transform(STRING_RECORD, new MockEmitter<>()));
+    Assert.assertEquals(ErrorType.USER, setErr.getErrorType());
+    Assert.assertTrue(setErr.getMessage().contains("set"));
+    Assert.assertFalse(setCtx.getArguments().has("k"));
+
+    JavaScriptTransform iterRemoveTransform = initializeTransform(
+      "function transform(i, e, c) { var it = c.getArguments().iterator(); it.next(); it.remove(); e.emit(i); }",
+      null, setCtx);
+    ProgramFailureException iterErr = Assert.assertThrows(
+      ProgramFailureException.class, () -> iterRemoveTransform.transform(STRING_RECORD, new MockEmitter<>()));
+    Assert.assertEquals(ErrorType.USER, iterErr.getErrorType());
+    Assert.assertTrue("Expected UnsupportedOperationException, got: " + iterErr.getCause(),
+                      iterErr.getCause() instanceof UnsupportedOperationException);
+    Assert.assertEquals("5", setCtx.getArguments().get("multiplier"));
+  }
+
+  @Test
+  public void testPreviewBlocksEscapeGlobalsAndReflectionAndAllowsLegacySyntax() throws Exception {
+    assertPreviewBlockedWithMessage(
+      "function transform(i, e, ctx) { i.stringField = String(engine.getFactory().getScriptEngine().eval('1')); "
+        + "e.emit(i); }", "engine");
+    assertPreviewBlockedWithMessage(
+      "function transform(i, e, ctx) { i.stringField = String(context.getWriter()); e.emit(i); }", "context");
+
+    MockEmitter<StructuredRecord> typeofEmitter = runTransform(
+      "function transform(i, e, ctx) {\n"
+        + "  var t = [typeof engine, typeof context, Function('return typeof engine')()];\n"
+        + "  delete this.engine;\n"
+        + "  t.push(typeof engine);\n"
+        + "  i.stringField = t.join(',');\n"
+        + "  e.emit(i);\n"
+        + "}",
+      null, new PreviewMockTransformContext(), STRING_RECORD);
+    Assert.assertEquals("undefined,undefined,undefined,undefined",
+                        typeofEmitter.getEmitted().get(0).get("stringField"));
+
+    // Guard load/quit/exit against live network calls or JVM exit if sandbox regresses.
+    assertPreviewBlockedWithMessage(
+      "function transform(i, e, c) { if (typeof load === 'function') { e.emit(i); return; } "
+        + "load('http://169.254.169.254/'); e.emit(i); }", "load");
+    assertPreviewBlockedWithMessage(
+      "function transform(i, e, c) { i.stringField = String("
+        + "loadWithNewGlobal({ name: 'probe.js', script: 'typeof quit' })); e.emit(i); }", "loadWithNewGlobal");
+    assertPreviewBlockedWithMessage(
+      "function transform(i, e, c) { if (typeof quit === 'function') { e.emit(i); return; } quit(); e.emit(i); }",
+      "quit");
+    assertPreviewBlockedWithMessage(
+      "function transform(i, e, c) { if (typeof exit === 'function') { e.emit(i); return; } exit(); e.emit(i); }",
+      "exit");
+
+    assertPreviewBlockedReflection(
+      "function transform(i, e, c) { i.stringField = String(e.getClass().getClassLoader()); e.emit(i); }");
+    assertPreviewBlockedReflection(
+      "function transform(i, e, c) { i.stringField = String(c.getClass().getClassLoader()); e.emit(i); }");
+
+    // Legacy Nashorn syntax extensions (e.g. expression closures) remain supported in Preview.
+    MockEmitter<StructuredRecord> legacyEmitter = runTransform(
+      "var dbl = function(x) x * 2;\nfunction transform(i, e, c) { i.stringField = String(dbl(21)); e.emit(i); }",
+      null, new PreviewMockTransformContext(), STRING_RECORD);
+    Assert.assertEquals("42", legacyEmitter.getEmitted().get(0).get("stringField"));
+  }
+
+  @Test
+  public void testPreviewAllowsTopLevelCommonVariableAndFunctionNames() throws Exception {
+    MockEmitter<StructuredRecord> sloppyEmitter = runTransform(
+      "var input = 'ok';\nvar Debug = true;\nfunction echo(x) { return x; }\n"
+        + "function transform(rec, e, ctx) {\n"
+        + "  rec.stringField = input + ':' + Debug + ':' + echo('echoed'); e.emit(rec);\n}",
+      null, new PreviewMockTransformContext(), STRING_RECORD);
+    Assert.assertEquals("ok:true:echoed", sloppyEmitter.getEmitted().get(0).get("stringField"));
+
+    MockEmitter<StructuredRecord> strictEmitter = runTransform(
+      "'use strict';\nvar context = 'strict-ok';\n"
+        + "function transform(rec, e, ctx) { rec.stringField = context; e.emit(rec); }",
+      null, new PreviewMockTransformContext(), STRING_RECORD);
+    Assert.assertEquals("strict-ok", strictEmitter.getEmitted().get(0).get("stringField"));
+  }
+
+  @Test
+  public void testPreviewHostContextMembers() throws Exception {
+    LookupConfig lookupConfig = new LookupConfig(
+      ImmutableMap.of("purchases", new LookupTableConfig(LookupTableConfig.TableType.DATASET)));
+    String script =
+      "function transform(input, emitter, context) {\n" +
+        "  print('preview print check');\n" +
+        "  var log = context.getLogger();\n" +
+        "  log.info('msg');\n" +
+        "  log.debug('d {}', 1);\n" +
+        "  log.info('i {} {}', 1, 2);\n" +
+        "  log.warn('w {} {} {}', 1, 2, 3);\n" +
+        "  log.error('e');\n" +
+        "  context.getMetrics().count('preview.metric', 1);\n" +
+        "  context.getMetrics().pipelineCount('preview.metric', 1);\n" +
+        "  var args = context.getArguments();\n" +
+        "  var single = context.getLookup('purchases').lookup('abc');\n" +
+        "  var batch = context.getLookup('purchases').lookup(['abc', 'sdf']);\n" +
+        "  emitter.emit({ 'stringField': single + ':' + batch.abc + ',' + batch['sdf'] + ':' " +
+        "+ args.has('multiplier') + ':' + args.get('multiplier') + ':'\n" +
+        "    + (typeof log.isInfoEnabled() === 'boolean') });\n" +
+        "  emitter.emitAlert({ 'alertKey': 'alertVal' });\n" +
+        "  emitter.emitError({ 'errorCode': 42, 'errorMsg': 'preview err', 'invalidRecord': input });\n" +
+        "}";
+    JavaScriptTransform transform = new JavaScriptTransform(new JavaScriptTransform.Config(script, null, lookupConfig));
+    PreviewMockTransformContext previewCtx = new PreviewMockTransformContext(
+      "preview.stage", ImmutableMap.of("multiplier", "5"), new MockLookupProvider(TEST_LOOKUP));
+    transform.initialize(previewCtx);
+    transform.setErrorSchema(STRING_SCHEMA);
+
+    MockEmitter<StructuredRecord> emitter = new MockEmitter<>();
+    transform.transform(STRING_RECORD, emitter);
+    Assert.assertEquals("abc:abc,sdf:true:5:true", emitter.getEmitted().get(0).get("stringField"));
+    Assert.assertEquals(ImmutableList.of(ImmutableMap.of("alertKey", "alertVal")), emitter.getAlerts());
+    Assert.assertEquals(42, emitter.getErrors().get(0).getErrorCode());
+    Assert.assertEquals(1, previewCtx.getMockMetrics().getCount("preview.metric"));
+    Assert.assertEquals(1, previewCtx.getMockMetrics().getPipelineCount("preview.stage.preview.metric"));
+  }
+
+  @Test
+  public void testPreviewOrdinaryJsTypeErrorNotMisclassified() throws Exception {
+    List<String> scripts = ImmutableList.of(
+      "function transform(i, e, c) { var a = null; a.foo(); e.emit(i); }",
+      "function transform(i, e, c) { new java.math.BigDecimal('1'); var a = null; a.foo(); e.emit(i); }",
+      "function transform(i, e, c) { try { Java.type('java.net.URL'); } catch (ignored) {} "
+        + "var a = null; a.foo(); e.emit(i); }"
+    );
+    for (String script : scripts) {
+      JavaScriptTransform transform = initializeTransform(script, null, new PreviewMockTransformContext());
+      ProgramFailureException thrown = Assert.assertThrows(
+        ProgramFailureException.class, () -> transform.transform(STRING_RECORD, new MockEmitter<>()));
+      Assert.assertEquals(ErrorType.USER, thrown.getErrorType());
+      String msg = thrown.getMessage();
+      Assert.assertTrue("Expected TypeError for script: " + script + ", got: " + msg, msg.contains("TypeError"));
+      Assert.assertFalse("Must not misclassify ordinary JS error: " + msg,
+                         msg.toLowerCase(Locale.ROOT).contains("not allowed during pipeline preview"));
+    }
+  }
+
+  @Test
+  public void testActualPipelineRunAllowsAllJavaClassesAndSyntaxExtensions() throws Exception {
+    Schema outputSchema = Schema.recordOf(
+      "actualRunOutput",
+      Schema.Field.of("urlHost", Schema.of(Schema.Type.STRING)),
+      Schema.Field.of("javaVersionPresent", Schema.of(Schema.Type.BOOLEAN)),
+      Schema.Field.of("fileName", Schema.of(Schema.Type.STRING)),
+      Schema.Field.of("digestAlg", Schema.of(Schema.Type.STRING)),
+      Schema.Field.of("intVal", Schema.of(Schema.Type.INT)),
+      Schema.Field.of("packagesHost", Schema.of(Schema.Type.STRING)),
+      Schema.Field.of("exprClosure", Schema.of(Schema.Type.INT)));
+
+    String script =
+      "var dbl = function(v) v * 2;\n" +
+        "function transform(input, emitter, context) {\n" +
+        "  var u = new (Java.type('java.net.URL'))('http://example.com/path');\n" +
+        "  var jver = Java.type('java.lang.System').getProperty('java.version');\n" +
+        "  var f = new (Java.type('java.io.File'))('/tmp');\n" +
+        "  var md = Java.type('java.security.MessageDigest').getInstance('SHA-256');\n" +
+        "  var iv = Java.type('java.lang.Integer').valueOf('7').intValue();\n" +
+        "  var pu = new Packages.java.net.URL('http://packages.example.com/p');\n" +
+        "  emitter.emit({ 'urlHost': u.getHost(), 'javaVersionPresent': jver != null && jver.length() > 0, " +
+        "'fileName': f.getName(), 'digestAlg': md.getAlgorithm(), 'intVal': iv, " +
+        "'packagesHost': pu.getHost(), 'exprClosure': dbl(21) });\n" +
+        "}";
+
+    for (TransformContext ctx : ImmutableList.of(new MockTransformContext(), new NonPreviewMockTransformContext())) {
+      StructuredRecord output = runTransform(script, outputSchema, ctx, STRING_RECORD).getEmitted().get(0);
+      Assert.assertEquals("example.com", output.get("urlHost"));
+      Assert.assertTrue(output.get("javaVersionPresent"));
+      Assert.assertEquals("tmp", output.get("fileName"));
+      Assert.assertEquals("SHA-256", output.get("digestAlg"));
+      Assert.assertEquals(7, output.<Integer>get("intVal").intValue());
+      Assert.assertEquals("packages.example.com", output.get("packagesHost"));
+      Assert.assertEquals(42, output.<Integer>get("exprClosure").intValue());
+    }
+
+    // Actual-run ClassNotFoundException must not be misclassified as a preview restriction.
+    JavaScriptTransform missingTransform = initializeTransform(
+      "function transform(i, e, c) { i.stringField = String(Java.type('com.nonexistent.NoSuchClass')); e.emit(i); }",
+      null, new MockTransformContext());
+    ProgramFailureException thrown = Assert.assertThrows(
+      ProgramFailureException.class, () -> missingTransform.transform(STRING_RECORD, new MockEmitter<>()));
+    Assert.assertEquals(ErrorType.USER, thrown.getErrorType());
+    Assert.assertTrue(thrown.getMessage().contains("Could not transform input:"));
+    Assert.assertTrue(thrown.getMessage().contains("com.nonexistent.NoSuchClass"));
+    Assert.assertFalse(thrown.getMessage().toLowerCase(Locale.ROOT).contains("not allowed during pipeline preview"));
+  }
+
+  private static JavaScriptTransform initializeTransform(String script, Schema outputSchema,
+                                                         TransformContext context) throws Exception {
+    JavaScriptTransform.Config config =
+      new JavaScriptTransform.Config(script, outputSchema == null ? null : outputSchema.toString(), null);
+    JavaScriptTransform transform = new JavaScriptTransform(config);
+    transform.initialize(context);
+    return transform;
+  }
+
+  private static MockEmitter<StructuredRecord> runTransform(String script, Schema outputSchema,
+                                                            TransformContext context,
+                                                            StructuredRecord input) throws Exception {
+    JavaScriptTransform transform = initializeTransform(script, outputSchema, context);
+    MockEmitter<StructuredRecord> emitter = new MockEmitter<>();
+    transform.transform(input, emitter);
+    return emitter;
+  }
+
+  private static void assertPreviewBlockedClass(String script, String expectedClassName) throws Exception {
+    JavaScriptTransform transform = initializeTransform(script, null, new PreviewMockTransformContext());
+    ProgramFailureException thrown = Assert.assertThrows(
+      ProgramFailureException.class, () -> transform.transform(STRING_RECORD, new MockEmitter<>()));
+    Assert.assertEquals(ErrorType.USER, thrown.getErrorType());
+    String msg = thrown.getMessage();
+    Assert.assertTrue("Expected message to name " + expectedClassName + ", got: " + msg,
+                      msg.contains(expectedClassName));
+    Assert.assertTrue("Expected preview restriction message for " + expectedClassName + ", got: " + msg,
+                      msg.toLowerCase(Locale.ROOT).contains("not allowed during pipeline preview"));
+  }
+
+  private static void assertPreviewBlockedWithMessage(String script, String expectedSubstring) throws Exception {
+    JavaScriptTransform transform = initializeTransform(script, null, new PreviewMockTransformContext());
+    ProgramFailureException thrown = Assert.assertThrows(
+      ProgramFailureException.class, () -> transform.transform(STRING_RECORD, new MockEmitter<>()));
+    Assert.assertEquals(ErrorType.USER, thrown.getErrorType());
+    String msg = thrown.getMessage();
+    Assert.assertTrue("Expected failure message to contain '" + expectedSubstring + "', got: " + msg,
+                      msg.contains(expectedSubstring));
+    Assert.assertFalse("Expected direct JS failure rather than blocked-class message, got: " + msg,
+                       msg.toLowerCase(Locale.ROOT).contains("not allowed during pipeline preview"));
+  }
+
+  private static void assertPreviewBlockedReflection(String script) throws Exception {
+    JavaScriptTransform transform = initializeTransform(script, null, new PreviewMockTransformContext());
+    ProgramFailureException thrown = Assert.assertThrows(
+      ProgramFailureException.class, () -> transform.transform(STRING_RECORD, new MockEmitter<>()));
+    Assert.assertEquals(ErrorType.USER, thrown.getErrorType());
+    Assert.assertTrue("Expected ScriptException cause for reflection block, got: " + thrown.getCause(),
+                      thrown.getCause() instanceof ScriptException);
+    String lower = thrown.getMessage().toLowerCase(Locale.ROOT);
+    Assert.assertTrue("Expected Nashorn reflection restriction message, got: " + thrown.getMessage(),
+                      lower.contains("reflection") && lower.contains("class filter"));
+  }
+
+  private static void assertHasFailureForConfigProperty(ValidationException e, String propertyName) {
+    boolean matched = e.getFailures().stream()
+      .flatMap(f -> f.getCauses().stream())
+      .anyMatch(c -> propertyName.equals(c.getAttribute(CauseAttributes.STAGE_CONFIG)));
+    Assert.assertTrue("Expected validation failure on property '" + propertyName + "', got: " + e.getFailures(),
+                      matched);
+  }
+
+  private static final class PreviewMockTransformContext extends MockTransformContext {
+    PreviewMockTransformContext() {
+    }
+
+    PreviewMockTransformContext(String stageName, Map<String, String> arguments, LookupProvider lookupProvider) {
+      super(stageName, arguments, lookupProvider);
+    }
+
+    public boolean isPreviewEnabled() {
+      return true;
+    }
+  }
+
+  private static final class NonPreviewMockTransformContext extends MockTransformContext {
+    public boolean isPreviewEnabled() {
+      return false;
+    }
   }
 }
