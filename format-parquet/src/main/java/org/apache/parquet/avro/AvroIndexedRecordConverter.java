@@ -32,6 +32,7 @@ import org.apache.parquet.io.api.Converter;
 import org.apache.parquet.io.api.GroupConverter;
 import org.apache.parquet.io.api.PrimitiveConverter;
 import org.apache.parquet.schema.GroupType;
+import org.apache.parquet.schema.LogicalTypeAnnotation;
 import org.apache.parquet.schema.MessageType;
 import org.apache.parquet.schema.PrimitiveType;
 import org.apache.parquet.schema.Type;
@@ -49,7 +50,7 @@ import javax.annotation.Nullable;
  * {@link IndexedRecord} instances. This is replaced by
  * {@link AvroRecordConverter}, but is included for backward-compatibility.
  *
- * This is a copy of Parquet's class, except with special logic for int96.
+ * This is a copy of Parquet's class, except with special logic for int96 and uuid.
  *
  * @param <T> a subclass of Avro's IndexedRecord
  */
@@ -214,6 +215,10 @@ class AvroIndexedRecordConverter<T extends IndexedRecord> extends GroupConverter
       case RECORD:
         return new AvroIndexedRecordConverter(parent, type.asGroupType(), schema, model);
       case STRING:
+        if (type.isPrimitive()
+            && type.getLogicalTypeAnnotation() instanceof LogicalTypeAnnotation.UUIDLogicalTypeAnnotation) {
+          return new AvroConverters.FieldUUIDConverter(parent, type.asPrimitiveType());
+        }
         return new AvroConverters.FieldStringConverter(parent);
       case UNION:
         return new AvroUnionConverter(parent, type, schema, model);
