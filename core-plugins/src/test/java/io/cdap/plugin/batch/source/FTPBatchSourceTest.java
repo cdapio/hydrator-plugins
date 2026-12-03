@@ -16,13 +16,18 @@
 package io.cdap.plugin.batch.source;
 
 
+import com.google.gson.JsonSyntaxException;
 import io.cdap.cdap.etl.api.FailureCollector;
+import io.cdap.cdap.etl.api.validation.CauseAttributes;
 import io.cdap.cdap.etl.api.validation.ValidationException;
+import io.cdap.cdap.etl.api.validation.ValidationFailure;
 import io.cdap.cdap.etl.mock.validation.MockFailureCollector;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 
 /**
  * Unit test for {@link FTPBatchSource.FTPBatchSourceConfig} class.
@@ -161,5 +166,66 @@ public class FTPBatchSourceTest {
     fileSystemProperties.put(FS_SFTP_IMPL, SFTP_FS_CLASS);
     Assert.assertEquals(5, config.getFileSystemProperties(collector).size());
     Assert.assertEquals(fileSystemProperties, config.getFileSystemProperties(collector));
+  }
+
+  @Test
+  public void testInvalidFileSystemPropertiesJsonFailsValidation() {
+    MockFailureCollector collector = new MockFailureCollector("ftpSource");
+    FTPBatchSource.FTPBatchSourceConfig config = createFtpConfig("{malformed_json");
+    config.validate(collector);
+
+    List<ValidationFailure> failures = collector.getValidationFailures();
+    Assert.assertEquals(1, failures.size());
+    Assert.assertEquals("File system properties must be a valid json.", failures.get(0).getMessage());
+    Assert.assertEquals("fileSystemProperties",
+                        failures.get(0).getCauses().get(0).getAttribute(CauseAttributes.STAGE_CONFIG));
+  }
+
+  @Test
+  public void testReservedFileSystemPropertiesFailValidationAndAreRemoved() {
+    MockFailureCollector collector = new MockFailureCollector("ftpSource");
+    FTPBatchSource.FTPBatchSourceConfig config = createFtpConfig(
+      String.format("{\"fs.gs.storage.root.url\":\"http://127.0.0.1:1/\",\"%s\":\"%s\"}",
+                    FS_SFTP_IMPL, SFTP_FS_CLASS));
+    config.validate(collector);
+
+    List<ValidationFailure> failures = collector.getValidationFailures();
+    Assert.assertEquals(1, failures.size());
+    Assert.assertEquals("File system property 'fs.gs.storage.root.url' is reserved and cannot be overridden.",
+                        failures.get(0).getMessage());
+    Assert.assertEquals("fileSystemProperties",
+                        failures.get(0).getCauses().get(0).getAttribute(CauseAttributes.STAGE_CONFIG));
+    Assert.assertEquals(Collections.singletonMap(FS_SFTP_IMPL, SFTP_FS_CLASS),
+                        config.getFileSystemProperties(collector));
+  }
+
+  @Test
+  public void testValidateWithoutCollectorThrowsOnMalformedFileSystemPropertiesJson() {
+    FTPBatchSource.FTPBatchSourceConfig config = createFtpConfig("{malformed_json");
+    IllegalArgumentException thrown = Assert.assertThrows(IllegalArgumentException.class, config::validate);
+
+    Assert.assertTrue("Unexpected exception message: " + thrown.getMessage(),
+                      thrown.getMessage() != null
+                        && thrown.getMessage().startsWith("Unable to parse filesystem properties, "));
+    Assert.assertTrue("Expected JsonSyntaxException cause, got: " + thrown.getCause(),
+                      thrown.getCause() instanceof JsonSyntaxException);
+  }
+
+  @Test
+  public void testGetFileSystemPropertiesWithoutCollectorRemovesReservedKeys() {
+    FTPBatchSource.FTPBatchSourceConfig config = createFtpConfig(
+      String.format("{\"fs.gs.storage.root.url\":\"http://127.0.0.1:1/\",\"%s\":\"%s\"}",
+                    FS_SFTP_IMPL, SFTP_FS_CLASS));
+    config.validate();
+    Assert.assertEquals(Collections.singletonMap(FS_SFTP_IMPL, SFTP_FS_CLASS),
+                        config.getFileSystemProperties(null));
+  }
+
+  private FTPBatchSource.FTPBatchSourceConfig createFtpConfig(String fileSystemProperties) {
+    FTPBatchSource.FTPBatchSourceConfig config = new FTPBatchSource.FTPBatchSourceConfig();
+    config.configuration(String.format("%s://%s:%s@%s:%d%s", FTP_PREFIX, USER, PASSWORD_WITHOUT_SPECIAL_CHARACTERS,
+                                       HOST, FTP_DEFAULT_PORT, PATH),
+                         fileSystemProperties);
+    return config;
   }
 }

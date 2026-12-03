@@ -16,8 +16,6 @@
 
 package io.cdap.plugin.batch.source;
 
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
 import io.cdap.cdap.api.annotation.Description;
 import io.cdap.cdap.api.annotation.Macro;
 import io.cdap.cdap.api.annotation.Name;
@@ -27,8 +25,6 @@ import io.cdap.plugin.format.FileFormat;
 import io.cdap.plugin.format.FileSystemPropertiesValidator;
 import io.cdap.plugin.format.plugin.AbstractFileSourceConfig;
 
-import java.lang.reflect.Type;
-import java.util.HashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 
@@ -42,9 +38,6 @@ public class FileSourceConfig extends AbstractFileSourceConfig {
   public static final String NAME_SHEET = "sheet";
   public static final String NAME_SHEET_VALUE = "sheetValue";
   public static final String NAME_TERMINATE_IF_EMPTY_ROW = "terminateIfEmptyRow";
-
-  private static final Gson GSON = new Gson();
-  private static final Type MAP_STRING_STRING_TYPE = new TypeToken<Map<String, String>>() { }.getType();
 
   @Macro
   @Description("Path to file(s) to be read. If a directory is specified, " +
@@ -100,10 +93,11 @@ public class FileSourceConfig extends AbstractFileSourceConfig {
     getFileSystemProperties();
   }
 
+  @Override
   public void validate(FailureCollector collector) {
-    super.validate(collector);
     FileSystemPropertiesValidator.parseAndValidateFileSystemProperties(fileSystemProperties,
                                                                        NAME_FILE_SYSTEM_PROPERTIES, collector);
+    super.validate(collector);
     validateSchemaDelimitedFormats(collector);
   }
 
@@ -138,16 +132,7 @@ public class FileSourceConfig extends AbstractFileSourceConfig {
   }
 
   Map<String, String> getFileSystemProperties() {
-    if (fileSystemProperties == null) {
-      return new HashMap<>();
-    }
-    try {
-      return GSON.fromJson(fileSystemProperties, MAP_STRING_STRING_TYPE);
-    } catch (Exception e) {
-      throw new IllegalArgumentException(
-          String.format("Unable to parse filesystem properties, %s: %s", e.getClass().getName(),
-              e.getMessage()), e);
-    }
+    return FileSystemPropertiesValidator.parseFileSystemProperties(fileSystemProperties);
   }
 
   public String getPath() {

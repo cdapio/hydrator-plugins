@@ -16,6 +16,10 @@
 
 package io.cdap.plugin.batch.sink;
 
+import com.google.gson.JsonSyntaxException;
+import io.cdap.cdap.api.exception.ErrorCategory;
+import io.cdap.cdap.api.exception.ErrorType;
+import io.cdap.cdap.api.exception.ProgramFailureException;
 import io.cdap.cdap.etl.api.validation.CauseAttributes;
 import io.cdap.cdap.etl.api.validation.ValidationFailure;
 import io.cdap.cdap.etl.mock.validation.MockFailureCollector;
@@ -96,6 +100,18 @@ public class FileSinkConfigTest {
     Assert.assertFalse(properties.containsKey("fs.gs.storage.root.url"));
     Assert.assertFalse(properties.containsKey("google.cloud.auth.access.token.provider.impl"));
     Assert.assertEquals("BASIC", properties.get("fs.gs.outputstream.type"));
+  }
+
+  @Test
+  public void testInvalidJsonInGetFileSystemPropertiesThrowsProgramFailureException() throws Exception {
+    FileSink sink = new FileSink(createConfig("gs://bucket/out/", "{not json"));
+    ProgramFailureException thrown =
+      Assert.assertThrows(ProgramFailureException.class, () -> sink.getFileSystemProperties(null));
+
+    Assert.assertEquals(new ErrorCategory(ErrorCategory.ErrorCategoryEnum.PLUGIN), thrown.getErrorCategory());
+    Assert.assertEquals(ErrorType.USER, thrown.getErrorType());
+    Assert.assertTrue("Expected JsonSyntaxException cause, got: " + thrown.getCause(),
+                      thrown.getCause() instanceof JsonSyntaxException);
   }
 
   private static FileSink.Conf createConfig(String path, String fileSystemProperties) throws Exception {
