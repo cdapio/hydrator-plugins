@@ -17,9 +17,6 @@
 package io.cdap.plugin.batch.source;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Strings;
-import com.google.common.reflect.TypeToken;
-import com.google.gson.Gson;
 import io.cdap.cdap.api.annotation.Description;
 import io.cdap.cdap.api.annotation.Macro;
 import io.cdap.cdap.api.annotation.Name;
@@ -36,7 +33,6 @@ import io.cdap.plugin.format.plugin.FileSourceProperties;
 import org.apache.hadoop.fs.Path;
 import org.apache.hadoop.mapreduce.lib.input.FileInputFormat;
 
-import java.lang.reflect.Type;
 import java.net.URLEncoder;
 import java.util.HashMap;
 import java.util.Map;
@@ -94,10 +90,6 @@ public class FTPBatchSource extends AbstractFileSource {
    */
   @SuppressWarnings("unused")
   public static class FTPBatchSourceConfig extends PluginConfig implements FileSourceProperties {
-    private static final Gson GSON = new Gson();
-    private static final Type MAP_STRING_STRING_TYPE = new TypeToken<Map<String, String>>() {
-    }.getType();
-
     @Macro
     @Description("Name be used to uniquely identify this source for lineage, annotating metadata, etc.")
     private String referenceName;
@@ -134,15 +126,10 @@ public class FTPBatchSource extends AbstractFileSource {
 
     @Override
     public void validate(FailureCollector collector) {
-      try {
-        if (!containsMacro(PATH)) {
-          validateAuthenticationInPath(collector);
-        }
-        getFileSystemProperties(collector);
-      } catch (IllegalArgumentException e) {
-        collector.addFailure("File system properties must be a valid json.", null)
-          .withConfigProperty(NAME_FILE_SYSTEM_PROPERTIES).withStacktrace(e.getStackTrace());
+      if (!containsMacro(PATH)) {
+        validateAuthenticationInPath(collector);
       }
+      getFileSystemProperties(collector);
     }
 
     @Override
@@ -254,18 +241,14 @@ public class FTPBatchSource extends AbstractFileSource {
       return specialCharacters.find();
     }
 
-    Map<String, String> getFileSystemProperties(FailureCollector collector) {
-      HashMap<String, String> fileSystemPropertiesMap = new HashMap<>();
-      if (!Strings.isNullOrEmpty(fileSystemProperties)) {
-        Map<String, String> userProperties = GSON.fromJson(fileSystemProperties, MAP_STRING_STRING_TYPE);
-        if (collector != null) {
-          FileSystemPropertiesValidator.validateFileSystemProperties(userProperties, NAME_FILE_SYSTEM_PROPERTIES,
-                                                                     collector);
-        }
-        // reserved keys are never copied into the Hadoop configuration, see FileSystemPropertiesValidator
-        fileSystemPropertiesMap.putAll(
-          FileSystemPropertiesValidator.removeReservedFileSystemProperties(userProperties));
-      }
+    Map<String, String> getFileSystemProperties(@Nullable FailureCollector collector) {
+      Map<String, String> userProperties = collector != null
+        ? FileSystemPropertiesValidator.parseAndValidateFileSystemProperties(
+            fileSystemProperties, NAME_FILE_SYSTEM_PROPERTIES, collector)
+        : FileSystemPropertiesValidator.parseFileSystemProperties(fileSystemProperties);
+      // reserved keys are never copied into the Hadoop configuration, see FileSystemPropertiesValidator
+      Map<String, String> fileSystemPropertiesMap =
+        FileSystemPropertiesValidator.removeReservedFileSystemProperties(userProperties);
 
       if (!containsMacro(PATH) && authContainsSpecialCharacters()) {
         Path urlInfo = null;

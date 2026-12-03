@@ -16,6 +16,7 @@
 
 package io.cdap.plugin.batch.source;
 
+import com.google.gson.JsonSyntaxException;
 import io.cdap.cdap.etl.api.validation.CauseAttributes;
 import io.cdap.cdap.etl.api.validation.ValidationFailure;
 import io.cdap.cdap.etl.mock.validation.MockFailureCollector;
@@ -77,12 +78,32 @@ public class FileSourceConfigTest {
   public void testInvalidJsonFailsValidation() throws Exception {
     FileSourceConfig config = createConfig("gs://bucket/dir/", "csv", "{not json");
     MockFailureCollector collector = new MockFailureCollector("source");
-    try {
-      config.validate(collector);
-    } catch (RuntimeException e) {
-      // ValidationFailure.withStacktrace() is not usable on JDK 17+ in unit tests; the failure is still recorded
-    }
-    Assert.assertFalse(collector.getValidationFailures().isEmpty());
+    config.validate(collector);
+
+    List<ValidationFailure> failures = collector.getValidationFailures();
+    Assert.assertEquals(1, failures.size());
+    Assert.assertEquals("File system properties must be a valid json.", failures.get(0).getMessage());
+    Assert.assertEquals(FileSourceConfig.NAME_FILE_SYSTEM_PROPERTIES,
+                        failures.get(0).getCauses().get(0).getAttribute(CauseAttributes.STAGE_CONFIG));
+  }
+
+  @Test
+  public void testValidateWithoutCollectorThrowsOnMalformedJson() throws Exception {
+    FileSourceConfig config = createConfig("gs://bucket/dir/", "csv", "{not json");
+    IllegalArgumentException thrown = Assert.assertThrows(IllegalArgumentException.class, config::validate);
+
+    Assert.assertTrue("Unexpected exception message: " + thrown.getMessage(),
+                      thrown.getMessage() != null
+                        && thrown.getMessage().startsWith("Unable to parse filesystem properties, "));
+    Assert.assertTrue("Expected JsonSyntaxException cause, got: " + thrown.getCause(),
+                      thrown.getCause() instanceof JsonSyntaxException);
+  }
+
+  @Test
+  public void testGetFileSystemPropertiesEmptyAndNull() throws Exception {
+    Assert.assertTrue(createConfig("gs://bucket/dir/", "csv", null).getFileSystemProperties().isEmpty());
+    Assert.assertTrue(createConfig("gs://bucket/dir/", "csv", "").getFileSystemProperties().isEmpty());
+    Assert.assertTrue(createConfig("gs://bucket/dir/", "csv", "null").getFileSystemProperties().isEmpty());
   }
 
   @Test
