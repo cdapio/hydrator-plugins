@@ -16,9 +16,6 @@
 
 package io.cdap.plugin.batch.sink;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonSyntaxException;
-import com.google.gson.reflect.TypeToken;
 import io.cdap.cdap.api.annotation.Description;
 import io.cdap.cdap.api.annotation.Macro;
 import io.cdap.cdap.api.annotation.Name;
@@ -34,8 +31,6 @@ import io.cdap.plugin.format.FileSystemPropertiesValidator;
 import io.cdap.plugin.format.plugin.AbstractFileSink;
 import io.cdap.plugin.format.plugin.AbstractFileSinkConfig;
 
-import java.lang.reflect.Type;
-import java.util.Collections;
 import java.util.Map;
 import javax.annotation.Nullable;
 
@@ -69,8 +64,6 @@ public class FileSink extends AbstractFileSink<FileSink.Conf> {
    * Config for File Sink.
    */
   public static class Conf extends AbstractFileSinkConfig {
-    private static final Gson GSON = new Gson();
-    private static final Type MAP_TYPE = new TypeToken<Map<String, String>>() { }.getType();
     private static final String NAME_FILE_SYSTEM_PROPERTIES = "fileSystemProperties";
 
     @Macro
@@ -99,17 +92,15 @@ public class FileSink extends AbstractFileSink<FileSink.Conf> {
     }
 
     private Map<String, String> getFSProperties() {
-      if (fileSystemProperties == null || fileSystemProperties.isEmpty()) {
-        return Collections.emptyMap();
-      }
       try {
-        return GSON.fromJson(fileSystemProperties, MAP_TYPE);
-      } catch (JsonSyntaxException e) {
+        return FileSystemPropertiesValidator.parseFileSystemProperties(fileSystemProperties);
+      } catch (IllegalArgumentException e) {
+        Throwable cause = e.getCause() != null ? e.getCause() : e;
         String errorMessage = String.format("Failed to parse filesystem properties %s, %s: %s",
-            fileSystemProperties, e.getClass().getName(), e.getMessage());
+            fileSystemProperties, cause.getClass().getName(), cause.getMessage());
         throw ErrorUtils.getProgramFailureException(
             new ErrorCategory(ErrorCategory.ErrorCategoryEnum.PLUGIN), errorMessage, errorMessage,
-            ErrorType.USER, false, e);
+            ErrorType.USER, false, cause);
       }
     }
   }

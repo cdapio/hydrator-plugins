@@ -17,6 +17,7 @@
 package io.cdap.plugin.format;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.gson.JsonSyntaxException;
 import io.cdap.cdap.etl.api.validation.CauseAttributes;
 import io.cdap.cdap.etl.api.validation.ValidationFailure;
 import io.cdap.cdap.etl.mock.validation.MockFailureCollector;
@@ -194,5 +195,32 @@ public class FileSystemPropertiesValidatorTest {
                         FileSystemPropertiesValidator.removeReservedFileSystemProperties(
                           ImmutableMap.of("fs.gs.block.size", "1", "fs.gs.token.server.url", "http://127.0.0.1:1")));
     Assert.assertTrue(FileSystemPropertiesValidator.removeReservedFileSystemProperties(null).isEmpty());
+  }
+
+  @Test
+  public void testParseFileSystemPropertiesValidAndEmpty() {
+    Map<String, String> parsed =
+      FileSystemPropertiesValidator.parseFileSystemProperties("{\"fs.gs.project.id\":\"x\"}");
+    Assert.assertEquals(ImmutableMap.of("fs.gs.project.id", "x"), parsed);
+    Assert.assertThrows(UnsupportedOperationException.class, () -> parsed.put("a", "b"));
+    Assert.assertTrue(FileSystemPropertiesValidator.parseFileSystemProperties(null).isEmpty());
+    Assert.assertTrue(FileSystemPropertiesValidator.parseFileSystemProperties("").isEmpty());
+    Assert.assertTrue(FileSystemPropertiesValidator.parseFileSystemProperties("   ").isEmpty());
+    Assert.assertTrue(FileSystemPropertiesValidator.parseFileSystemProperties("null").isEmpty());
+  }
+
+  @Test
+  public void testParseFileSystemPropertiesInvalidJson() {
+    IllegalArgumentException thrown = Assert.assertThrows(
+      IllegalArgumentException.class,
+      () -> FileSystemPropertiesValidator.parseFileSystemProperties("{malformed_json"));
+
+    Assert.assertTrue(
+      "Expected message to start with 'Unable to parse filesystem properties, ', got: " + thrown.getMessage(),
+      thrown.getMessage() != null
+        && thrown.getMessage().startsWith("Unable to parse filesystem properties, "));
+    Assert.assertTrue(
+      "Expected cause to be JsonSyntaxException, got: " + thrown.getCause(),
+      thrown.getCause() instanceof JsonSyntaxException);
   }
 }

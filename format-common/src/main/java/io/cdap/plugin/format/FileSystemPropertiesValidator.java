@@ -20,6 +20,7 @@ import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.google.gson.reflect.TypeToken;
 import io.cdap.cdap.etl.api.FailureCollector;
 
@@ -111,6 +112,27 @@ public final class FileSystemPropertiesValidator {
   }
 
   /**
+   * Parses the given JSON object string of user supplied file system properties.
+   *
+   * @param fileSystemProperties JSON object string of user supplied file system properties, may be null or empty
+   * @return an unmodifiable map of the parsed properties, or an empty map if the input is null, empty,
+   *         whitespace only, or JSON {@code null}
+   * @throws IllegalArgumentException if the string cannot be parsed as a JSON object of string key-value pairs
+   */
+  public static Map<String, String> parseFileSystemProperties(@Nullable String fileSystemProperties) {
+    if (Strings.isNullOrEmpty(fileSystemProperties)) {
+      return Collections.emptyMap();
+    }
+    try {
+      Map<String, String> properties = GSON.fromJson(fileSystemProperties, MAP_STRING_STRING_TYPE);
+      return properties == null ? Collections.emptyMap() : Collections.unmodifiableMap(properties);
+    } catch (JsonParseException e) {
+      throw new IllegalArgumentException(
+        String.format("Unable to parse filesystem properties, %s: %s", e.getClass().getName(), e.getMessage()), e);
+    }
+  }
+
+  /**
    * Parses the given JSON object string of user supplied file system properties and validates that it is valid
    * JSON and does not set any reserved Hadoop configuration key. If the string cannot be parsed as a JSON object
    * of string key-value pairs, a validation failure is added on {@code configProperty}.
@@ -118,23 +140,18 @@ public final class FileSystemPropertiesValidator {
    * @param fileSystemProperties JSON object string of user supplied file system properties, may be null or empty
    * @param configProperty the name of the plugin property the file system properties were read from
    * @param collector the failure collector to report invalid JSON or reserved keys to
-   * @return the parsed properties map, or an empty map if the input is null, empty, JSON {@code null}, or invalid
+   * @return an unmodifiable map of the parsed properties, or an empty map if the input is null, empty,
+   *         whitespace only, JSON {@code null}, or invalid
    */
   public static Map<String, String> parseAndValidateFileSystemProperties(@Nullable String fileSystemProperties,
                                                                          String configProperty,
                                                                          FailureCollector collector) {
-    if (Strings.isNullOrEmpty(fileSystemProperties)) {
-      return Collections.emptyMap();
-    }
     Map<String, String> properties;
     try {
-      properties = GSON.fromJson(fileSystemProperties, MAP_STRING_STRING_TYPE);
-    } catch (Exception e) {
+      properties = parseFileSystemProperties(fileSystemProperties);
+    } catch (IllegalArgumentException e) {
       collector.addFailure("File system properties must be a valid json.", null)
         .withConfigProperty(configProperty);
-      return Collections.emptyMap();
-    }
-    if (properties == null) {
       return Collections.emptyMap();
     }
     validateFileSystemProperties(properties, configProperty, collector);
