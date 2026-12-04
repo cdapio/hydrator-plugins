@@ -1113,6 +1113,22 @@
         <module>azure</module>
       </modules>
     </profile>
+    <profile>
+      <!--
+        When building on JDK 9 or later, compile with release 8 instead of only source/target 1.8.
+        Source/target 1.8 still compiles against the newer JDK's class library, so calls such as
+        ByteBuffer.flip() link to JDK 9+ overloads and throw NoSuchMethodError on a Java 8 runtime.
+        Release 8 compiles against the Java 8 platform API. JDK 8 javac has no release option, so
+        builds on JDK 8 keep using source/target from the compiler plugin configuration.
+      -->
+      <id>compile-release-8</id>
+      <activation>
+        <jdk>[9,)</jdk>
+      </activation>
+      <properties>
+        <maven.compiler.release>8</maven.compiler.release>
+      </properties>
+    </profile>
     <profile> 
       <id>skipTests</id>
       <build>
