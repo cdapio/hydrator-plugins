@@ -1360,6 +1360,11 @@
           <version>1.6.8</version>
           <scope>runtime</scope>
         </dependency>
+        <dependency>
+          <groupId>org.slf4j</groupId>
+          <artifactId>slf4j-api</artifactId>
+          <version>1.7.15</version>
+        </dependency>
       </dependencies>
 
     </profile>
