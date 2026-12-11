@@ -64,6 +64,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
+import javax.script.Compilable;
 import javax.script.Invocable;
 import javax.script.ScriptEngine;
 import javax.script.ScriptEngineManager;
@@ -90,6 +91,7 @@ public class JavaScriptTransform extends Transform<StructuredRecord, StructuredR
   private Schema errSchema;
   private final Config config;
   private StageMetrics metrics;
+  private boolean previewMode;
 
   @Nullable
   private Method somValuesMethod;
@@ -148,11 +150,15 @@ public class JavaScriptTransform extends Transform<StructuredRecord, StructuredR
   @Override
   public void configurePipeline(PipelineConfigurer pipelineConfigurer) throws IllegalArgumentException {
     super.configurePipeline(pipelineConfigurer);
-    // try evaluating the script to fail application creation if the script is invalid
-    init(null, pipelineConfigurer.getStageConfigurer().getFailureCollector());
+    FailureCollector collector = pipelineConfigurer.getStageConfigurer().getFailureCollector();
+    parseLookupConfig(collector);
+    validateScriptSyntax(collector);
+    Schema parsedSchema = parseOutputSchema(collector);
+    collector.getOrThrowException();
 
-    // init intializes schema if present in the config
-    Schema outputSchema = (schema == null) ? pipelineConfigurer.getStageConfigurer().getInputSchema() : schema;
+    Schema outputSchema = parsedSchema == null
+      ? pipelineConfigurer.getStageConfigurer().getInputSchema()
+      : parsedSchema;
     pipelineConfigurer.getStageConfigurer().setOutputSchema(outputSchema);
     // TODO: CDAP-4169 verify existence of configured lookup tables
   }
@@ -212,7 +218,10 @@ public class JavaScriptTransform extends Transform<StructuredRecord, StructuredR
       engine.put(EMITTER_NAME, jsEmitter);
       invocable.invokeFunction(FUNCTION_NAME);
     } catch (Exception e) {
-      String error = String.format("Could not transform input: %s", e.getMessage());
+      String blockedClassError = previewMode ? JavaScriptPreviewSandbox.blockedClassError(e) : null;
+      String error = blockedClassError != null
+          ? blockedClassError
+          : String.format("Could not transform input: %s", e.getMessage());
       throw ErrorUtils.getProgramFailureException(new ErrorCategory(ErrorCategory.ErrorCategoryEnum.PLUGIN),
                                                   error, error, ErrorType.USER, false, e);
     }
@@ -414,9 +423,63 @@ public class JavaScriptTransform extends Transform<StructuredRecord, StructuredR
                                                 error, error, ErrorType.USER, false, null);
   }
 
-  private void init(@Nullable TransformContext context, FailureCollector collector) {
-    ScriptEngineManager manager = new ScriptEngineManager(getClass().getClassLoader());
-    engine = manager.getEngineByName("JavaScript");
+  private void validateScriptSyntax(FailureCollector collector) {
+    ScriptEngine syntaxEngine = JavaScriptPreviewSandbox.createEngine(getClass().getClassLoader());
+    if (!(syntaxEngine instanceof Compilable)) {
+      collector.addFailure("JavaScript engine does not support syntax-only compilation.", null)
+        .withConfigProperty(Config.SCRIPT);
+      return;
+    }
+    try {
+      ((Compilable) syntaxEngine).compile(wrapScript());
+    } catch (ScriptException e) {
+      collector.addFailure(String.format("Invalid script: %s.", e.getMessage()), null)
+        .withConfigProperty(Config.SCRIPT);
+    }
+  }
+
+  private String wrapScript() {
+    // Wrap the user script so we can pass the 'input' json into the transform function.
+    // That is, we want people to implement function transform(input) { ... }
+    // rather than function transform() { ... } and have them access a global variable.
+    return String.format("function %s() { return transform(%s, %s, %s); }\n%s",
+                         FUNCTION_NAME, VARIABLE_NAME, EMITTER_NAME, CONTEXT_NAME, config.script);
+  }
+
+  @Nullable
+  private LookupConfig parseLookupConfig(FailureCollector collector) {
+    try {
+      return GSON.fromJson(config.lookup, LookupConfig.class);
+    } catch (JsonSyntaxException e) {
+      collector.addFailure("Invalid lookup config.", "Expected JSON map of string to string.")
+        .withConfigProperty(Config.LOOKUP);
+      return null;
+    }
+  }
+
+  @Nullable
+  private Schema parseOutputSchema(FailureCollector collector) {
+    if (config.schema == null) {
+      return null;
+    }
+    try {
+      return Schema.parseJson(config.schema);
+    } catch (IOException e) {
+      collector.addFailure(String.format("Invalid schema: %s.", e.getMessage()),
+                           "Output schema must be JSON parseable.")
+        .withConfigProperty(Config.SCHEMA);
+      return null;
+    }
+  }
+
+  private void init(TransformContext context, FailureCollector collector) {
+    previewMode = JavaScriptPreviewSandbox.isPreviewRun(context);
+    if (previewMode) {
+      engine = JavaScriptPreviewSandbox.createEngine(getClass().getClassLoader());
+    } else {
+      ScriptEngineManager manager = new ScriptEngineManager(getClass().getClassLoader());
+      engine = manager.getEngineByName("JavaScript");
+    }
     try {
       engine.eval(ScriptConstants.HELPER_DEFINITION);
     } catch (ScriptException e) {
@@ -428,41 +491,36 @@ public class JavaScriptTransform extends Transform<StructuredRecord, StructuredR
     JavaTypeConverters js = ((Invocable) engine).getInterface(
       engine.get(ScriptConstants.HELPER_NAME), JavaTypeConverters.class);
 
-    LookupConfig lookupConfig;
-    try {
-      lookupConfig = GSON.fromJson(config.lookup, LookupConfig.class);
-    } catch (JsonSyntaxException e) {
-      collector.addFailure("Invalid lookup config.", "Expected JSON map of string to string.")
-        .withConfigProperty(Config.LOOKUP);
-      throw collector.getOrThrowException();
-    }
+    LookupConfig lookupConfig = parseLookupConfig(collector);
+    collector.getOrThrowException();
 
-    Arguments arguments = context == null ? null : context.getArguments();
-    engine.put(CONTEXT_NAME, new ScriptContext(LOG, metrics, context, lookupConfig, js, arguments));
+    Logger scriptLogger = previewMode ? JavaScriptPreviewSandbox.wrapLogger(LOG) : LOG;
+    Arguments rawArguments = context.getArguments();
+    Arguments scriptArguments = (previewMode && rawArguments != null)
+      ? JavaScriptPreviewSandbox.wrapArguments(rawArguments)
+      : rawArguments;
+    engine.put(CONTEXT_NAME, new ScriptContext(scriptLogger, metrics, context, lookupConfig, js, scriptArguments));
 
     try {
       // this is pretty ugly, but doing this so that we can pass the 'input' json into the transform function.
       // that is, we want people to implement
       // function transform(input) { ... }
       // rather than function transform() { ... } and have them access a global variable in the function
-
-      String script = String.format("function %s() { return transform(%s, %s, %s); }\n%s",
-                                    FUNCTION_NAME, VARIABLE_NAME, EMITTER_NAME, CONTEXT_NAME, config.script);
-      engine.eval(script);
+      engine.eval(wrapScript());
     } catch (ScriptException e) {
-      collector.addFailure(String.format("Invalid script: %s.", e.getMessage()), null)
-        .withConfigProperty(Config.SCRIPT);
+      String blockedClassError = previewMode ? JavaScriptPreviewSandbox.blockedClassError(e) : null;
+      String errorMessage = blockedClassError != null ? blockedClassError
+          : String.format("Invalid script: %s.", e.getMessage());
+      collector.addFailure(errorMessage, null).withConfigProperty(Config.SCRIPT);
+    } catch (RuntimeException e) {
+      String blockedClassError = previewMode ? JavaScriptPreviewSandbox.blockedClassError(e) : null;
+      if (blockedClassError == null) {
+        throw e;
+      }
+      collector.addFailure(blockedClassError, null).withConfigProperty(Config.SCRIPT);
     }
     invocable = (Invocable) engine;
-    if (config.schema != null) {
-      try {
-        schema = Schema.parseJson(config.schema);
-      } catch (IOException e) {
-        collector.addFailure(String.format("Invalid schema: %s.", e.getMessage()),
-                             "Output schema must be JSON parseable.")
-          .withConfigProperty(Config.SCHEMA);
-      }
-    }
+    schema = parseOutputSchema(collector);
     collector.getOrThrowException();
   }
 }
