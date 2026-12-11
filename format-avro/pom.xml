@@ -63,6 +63,17 @@
       <groupId>org.apache.avro</groupId>
       <artifactId>avro-mapred</artifactId>
     </dependency>
+    <!-- Avro XZCodec requires both org.tukaani:xz and commons-compress inside PluginClassLoader. -->
+    <dependency>
+      <groupId>org.tukaani</groupId>
+      <artifactId>xz</artifactId>
+      <version>1.10</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-compress</artifactId>
+      <version>1.28.0</version>
+    </dependency>
     <!--
       jackson is required by avro's schema parser but doesn't get bundled unless it's a
       direct dependency for some reason
