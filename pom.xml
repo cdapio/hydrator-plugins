@@ -89,6 +89,7 @@
     <cassandra.version>3.11.12</cassandra.version>
     <cassandraunit.version>2.0.2.2</cassandraunit.version>
     <commons-codec.version>1.10</commons-codec.version>
+    <commons-compress.version>1.28.0</commons-compress.version>
     <commons-httpclient.version>3.1</commons-httpclient.version>
     <commons-io.version>2.22.0</commons-io.version>
     <commons-lang-version>2.6</commons-lang-version>
@@ -114,6 +115,7 @@
     <slf4j.version>2.0.20</slf4j.version>
     <surefire.version>2.22.2</surefire.version>
     <twitter4j.version>4.0.3</twitter4j.version>
+    <xz.version>1.12</xz.version>
     <zookeeper.version>3.4.5</zookeeper.version>
     <json-path.version>2.2.0</json-path.version>
     <json.version>20260814</json.version>
@@ -163,6 +165,16 @@
         <groupId>commons-io</groupId>
         <artifactId>commons-io</artifactId>
         <version>${commons-io.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.commons</groupId>
+        <artifactId>commons-compress</artifactId>
+        <version>${commons-compress.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.tukaani</groupId>
+        <artifactId>xz</artifactId>
+        <version>${xz.version}</version>
       </dependency>
       <!-- json-smart comes in through json-path. -->
       <dependency>
