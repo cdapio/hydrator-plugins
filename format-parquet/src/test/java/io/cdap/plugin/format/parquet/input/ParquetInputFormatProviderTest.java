@@ -327,4 +327,91 @@ public class ParquetInputFormatProviderTest {
       Assert.assertFalse(reader.nextKeyValue());
     }
   }
+
+  @Test
+  public void testReadNestedGroupAndUuidColumns() throws Exception {
+    Configuration hConf = new Configuration();
+    File parquetFile = new File(TMP_FOLDER.newFolder(), "nested_uuid.parquet");
+    Path parquetPath = new Path(parquetFile.toURI());
+
+    MessageType parquetSchema = Types.buildMessage()
+      .required(PrimitiveType.PrimitiveTypeName.INT32).named("id")
+      .requiredGroup()
+        .required(PrimitiveType.PrimitiveTypeName.BINARY).as(LogicalTypeAnnotation.stringType()).named("name")
+        .required(PrimitiveType.PrimitiveTypeName.FIXED_LEN_BYTE_ARRAY).length(16)
+          .as(LogicalTypeAnnotation.uuidType())
+          .named("nested_uuid")
+        .named("meta")
+      .requiredList()
+        .requiredElement(PrimitiveType.PrimitiveTypeName.BINARY).as(LogicalTypeAnnotation.stringType())
+        .named("tags")
+      .named("nested_record");
+
+    String expectedUuid = "550e8400-e29b-41d4-a716-446655440000";
+    UUID uuid = UUID.fromString(expectedUuid);
+    byte[] uuidBytes = ByteBuffer.allocate(16)
+      .putLong(uuid.getMostSignificantBits())
+      .putLong(uuid.getLeastSignificantBits())
+      .array();
+
+    SimpleGroupFactory groupFactory = new SimpleGroupFactory(parquetSchema);
+    Group root = groupFactory.newGroup().append("id", 42);
+    root.addGroup("meta")
+      .append("name", "alpha")
+      .append("nested_uuid", Binary.fromConstantByteArray(uuidBytes));
+    Group tags = root.addGroup("tags");
+    tags.addGroup("list").append("element", "t1");
+    tags.addGroup("list").append("element", "t2");
+
+    try (ParquetWriter<Group> writer =
+           ExampleParquetWriter.builder(HadoopOutputFile.fromPath(parquetPath, hConf))
+             .withType(parquetSchema)
+             .withCompressionCodec(CompressionCodecName.SNAPPY)
+             .build()) {
+      writer.write(root);
+    }
+
+    // 1. Read without parquet.avro.read.schema (auto schema)
+    assertNestedGroupAndUuidRecord(parquetFile, parquetPath, new Configuration(hConf), expectedUuid);
+
+    // 2. Detect schema and read with parquet.avro.read.schema configured
+    ParquetInputFormatProvider formatProvider = new ParquetInputFormatProvider(new ParquetInputFormatProvider.Conf());
+    FormatContext formatContext = new FormatContext(new MockFailureCollector(), null);
+    Schema detectedSchema = new SchemaDetector(formatProvider)
+      .detectSchema(parquetFile.getAbsolutePath(), formatContext, Collections.emptyMap());
+    Assert.assertTrue(formatContext.getFailureCollector().getValidationFailures().isEmpty());
+
+    ParquetInputFormatProvider.Conf readConf = new ParquetInputFormatProvider.Conf();
+    readConf.schema = detectedSchema.toString();
+    Configuration jobConf = new Configuration(hConf);
+    for (Map.Entry<String, String> entry : new ParquetInputFormatProvider(readConf)
+      .getInputFormatConfiguration().entrySet()) {
+      jobConf.set(entry.getKey(), entry.getValue());
+    }
+    assertNestedGroupAndUuidRecord(parquetFile, parquetPath, jobConf, expectedUuid);
+  }
+
+  private void assertNestedGroupAndUuidRecord(File parquetFile, Path parquetPath, Configuration jobConf,
+                                              String expectedUuid) throws Exception {
+    PathTrackingParquetInputFormat inputFormat = new PathTrackingParquetInputFormat();
+    FileSplit split = new FileSplit(parquetPath, 0, parquetFile.length(), null);
+    TaskAttemptContext context = new TaskAttemptContextImpl(jobConf, new TaskAttemptID());
+    try (RecordReader<NullWritable, StructuredRecord> reader =
+           inputFormat.createRecordReader(split, context)) {
+      reader.initialize(split, context);
+      Assert.assertTrue(reader.nextKeyValue());
+      StructuredRecord record = reader.getCurrentValue();
+      Assert.assertEquals(Integer.valueOf(42), record.get("id"));
+      StructuredRecord meta = record.get("meta");
+      Assert.assertNotNull(meta);
+      Assert.assertEquals("alpha", meta.get("name"));
+      Assert.assertEquals(expectedUuid, meta.get("nested_uuid"));
+      List<StructuredRecord> actualTags = record.get("tags");
+      Assert.assertNotNull(actualTags);
+      Assert.assertEquals(2, actualTags.size());
+      Assert.assertEquals("t1", actualTags.get(0).get("element"));
+      Assert.assertEquals("t2", actualTags.get(1).get("element"));
+      Assert.assertFalse(reader.nextKeyValue());
+    }
+  }
 }
