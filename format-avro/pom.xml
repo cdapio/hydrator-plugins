@@ -64,6 +64,22 @@
       <artifactId>avro-mapred</artifactId>
     </dependency>
     <!--
+      Avro XZCodec and BZip2Codec require org.tukaani:xz, commons-compress, and compile-scope
+      commons-io (used by commons-compress 1.28.0) inside PluginClassLoader.
+    -->
+    <dependency>
+      <groupId>org.tukaani</groupId>
+      <artifactId>xz</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-compress</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>commons-io</groupId>
+      <artifactId>commons-io</artifactId>
+    </dependency>
+    <!--
       jackson is required by avro's schema parser but doesn't get bundled unless it's a
       direct dependency for some reason
        -->
@@ -82,6 +98,17 @@
   <build>
     <plugins>
       <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <version>3.1.2</version>
+        <executions>
+          <execution>
+            <id>default-jar</id>
+            <phase>none</phase>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
         <groupId>org.apache.felix</groupId>
         <artifactId>maven-bundle-plugin</artifactId>
         <configuration>
@@ -93,6 +120,25 @@
             <Embed-Transitive>true</Embed-Transitive>
             <Embed-Directory>lib</Embed-Directory>
           </instructions>
+        </configuration>
+        <executions>
+          <execution>
+            <id>bundle-for-test</id>
+            <phase>process-test-classes</phase>
+            <goals>
+              <goal>bundle</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <java.io.tmpdir>${project.build.directory}</java.io.tmpdir>
+            <format.avro.bundle.jar>${project.build.directory}/${project.build.finalName}.jar</format.avro.bundle.jar>
+          </systemPropertyVariables>
         </configuration>
       </plugin>
       <plugin>
