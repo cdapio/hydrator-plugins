@@ -80,6 +80,15 @@
       <artifactId>commons-io</artifactId>
     </dependency>
     <!--
+      hadoop-common (provided) shadows snappy-java at provided scope, causing Maven to omit it
+      from the plugin bundle. Declare it at compile scope so Avro SnappyCodec can load
+      org.xerial.snappy.Snappy inside PluginClassLoader.
+    -->
+    <dependency>
+      <groupId>org.xerial.snappy</groupId>
+      <artifactId>snappy-java</artifactId>
+    </dependency>
+    <!--
       jackson is required by avro's schema parser but doesn't get bundled unless it's a
       direct dependency for some reason
        -->
