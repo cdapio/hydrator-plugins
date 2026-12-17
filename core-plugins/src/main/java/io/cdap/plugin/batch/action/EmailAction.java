@@ -119,7 +119,6 @@ public class EmailAction extends PostAction {
          javaMailProperties.putAll(userJavaMailProperties);
      }
     Session session = Session.getInstance(javaMailProperties, authenticator);
-    session.setDebug(true);
 
     try {
       Message msg = new MimeMessage(session);
@@ -235,7 +234,7 @@ public class EmailAction extends PostAction {
 
       if (!containsMacro(SENDER)) {
         try {
-          InternetAddress[] addresses = InternetAddress.parse(sender);
+          InternetAddress[] addresses = InternetAddress.parse(Strings.nullToEmpty(sender));
           if (addresses.length == 0) {
             collector.addFailure("Sender email was not specified.", null).withConfigProperty(SENDER);
           }
@@ -252,7 +251,10 @@ public class EmailAction extends PostAction {
 
       if (!containsMacro(RECIPIENTS)) {
         try {
-          InternetAddress.parse(recipients);
+          InternetAddress[] addresses = InternetAddress.parse(Strings.nullToEmpty(recipients));
+          if (addresses.length == 0) {
+            collector.addFailure("Recipient email was not specified.", null).withConfigProperty(RECIPIENTS);
+          }
         } catch (AddressException e) {
           collector.addFailure(String.format("%s is an invalid list of recipient email addresses. Reason: %s",
                                              recipients, e.getMessage()), null)
