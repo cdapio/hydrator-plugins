@@ -40,7 +40,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 
 /**
- * Verifies Avro xz and bzip2 compression codecs work end-to-end using only the packaged
+ * Verifies Avro compression codecs (snappy, deflate, bzip2, xz) work end-to-end using only the packaged
  * format-avro bundle JAR and its embedded {@code lib/} dependencies.
  */
 public class AvroXzCodecTest {
@@ -51,6 +51,16 @@ public class AvroXzCodecTest {
 
   @Rule
   public TemporaryFolder temporaryFolder = new TemporaryFolder();
+
+  @Test
+  public void testSnappyCodecRoundTripInBundleClassLoader() throws Exception {
+    runCodecRoundTripInBundleClassLoader("snappy", "format-avro-snappy-codec-verification-payload");
+  }
+
+  @Test
+  public void testDeflateCodecRoundTripInBundleClassLoader() throws Exception {
+    runCodecRoundTripInBundleClassLoader("deflate", "format-avro-deflate-codec-verification-payload");
+  }
 
   @Test
   public void testXzCodecRoundTripInBundleClassLoader() throws Exception {
