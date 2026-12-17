@@ -20,7 +20,7 @@
 
   <groupId>io.cdap.plugin</groupId>
   <artifactId>hydrator-plugins</artifactId>
-  <version>2.13.4-SNAPSHOT</version>
+  <version>2.13.4</version>
   <packaging>pom</packaging>
   <name>Hydrator Plugin Collection</name>
   <description>A collection of plugins for CDAP</description>
@@ -95,7 +95,7 @@
     <commons-lang-version>2.6</commons-lang-version>
     <commons-lang3-version>3.22.0</commons-lang3-version>
     <commons-collections.version>3.2.2</commons-collections.version>
-    <cdap.version>6.11.7-SNAPSHOT</cdap.version>
+    <cdap.version>6.11.7</cdap.version>
     <datastax.version>2.0.5</datastax.version>
     <dumbster.version>1.6</dumbster.version>
     <es.version>1.6.0</es.version>
