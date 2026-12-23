@@ -17,29 +17,50 @@
 package io.cdap.plugin;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import io.cdap.cdap.api.data.format.StructuredRecord;
 import io.cdap.cdap.api.data.schema.Schema;
+import io.cdap.cdap.api.plugin.PluginConfig;
+import io.cdap.cdap.api.plugin.PluginProperties;
 import io.cdap.cdap.etl.api.FailureCollector;
 import io.cdap.cdap.etl.api.InvalidEntry;
+import io.cdap.cdap.etl.api.StageSubmitterContext;
 import io.cdap.cdap.etl.api.Transform;
 import io.cdap.cdap.etl.api.validation.CauseAttributes;
 import io.cdap.cdap.etl.api.validation.ValidationException;
+import io.cdap.cdap.etl.api.validation.ValidationFailure;
 import io.cdap.cdap.etl.api.validation.ValidationFailure.Cause;
 import io.cdap.cdap.etl.mock.common.MockEmitter;
 import io.cdap.cdap.etl.mock.common.MockPipelineConfigurer;
 import io.cdap.cdap.etl.mock.transform.MockTransformContext;
+import io.cdap.cdap.etl.mock.validation.MockFailureCollector;
 import org.junit.Assert;
+import org.junit.Rule;
 import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.xml.sax.SAXException;
 
+import java.io.File;
+import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 public class XMLParserTest {
   private static final Schema INPUT = Schema.recordOf("input", Schema.Field.of("offset", Schema.of(Schema.Type.INT)),
                                                       Schema.Field.of("body", Schema.of(Schema.Type.STRING)));
 
   private static final Logger LOG = LoggerFactory.getLogger(XMLParserTest.class);
+
+  @Rule
+  public final TemporaryFolder tmpFolder = new TemporaryFolder();
 
   @Test
   public void testInvalidConfig() throws Exception {
@@ -279,5 +300,238 @@ public class XMLParserTest {
     Cause expectedCause = new Cause();
     expectedCause.addAttribute(CauseAttributes.STAGE_CONFIG, XMLParser.Config.INPUT);
     Assert.assertEquals(expectedCause, collector.getValidationFailures().get(0).getCauses().get(0));
+  }
+
+  @Test
+  public void testXxeDoctypeBlocked() throws Exception {
+    File secretFile = tmpFolder.newFile("xmlparser-secret.txt");
+    Files.write(secretFile.toPath(), "SENSITIVE_SECRET_TOKEN".getBytes(StandardCharsets.UTF_8));
+
+    String xxeXml = "<?xml version=\"1.0\"?>"
+      + "<!DOCTYPE record [<!ENTITY xxe SYSTEM \"" + secretFile.toURI() + "\">]>"
+      + "<record><secret>&xxe;</secret></record>";
+
+    XMLParser.Config config = new XMLParser.Config(
+      "body", "UTF-8", "secret:/record/secret", "secret:string", "Write to error dataset");
+    Transform<StructuredRecord, StructuredRecord> transform = new XMLParser(config);
+    transform.initialize(new MockTransformContext());
+
+    MockEmitter<StructuredRecord> emitter = new MockEmitter<>();
+    StructuredRecord inputRecord = StructuredRecord.builder(INPUT)
+      .set("offset", 1)
+      .set("body", xxeXml)
+      .build();
+    transform.transform(inputRecord, emitter);
+
+    Assert.assertTrue("XXE payload must not emit records", emitter.getEmitted().isEmpty());
+    Assert.assertEquals(1, emitter.getErrors().size());
+    InvalidEntry<StructuredRecord> error = emitter.getErrors().get(0);
+    Assert.assertEquals(31, error.getErrorCode());
+    Assert.assertEquals(inputRecord, error.getInvalidRecord());
+    String errorMsg = error.getErrorMsg();
+    Assert.assertNotNull(errorMsg);
+    Assert.assertTrue("Expected DOCTYPE rejection error, got: " + errorMsg, errorMsg.contains("DOCTYPE"));
+    Assert.assertFalse(errorMsg.contains("SENSITIVE_SECRET_TOKEN"));
+
+    // Verify EXIT_ON_ERROR throws with a SAXException cause and does not leak file content
+    XMLParser.Config exitConfig = new XMLParser.Config(
+      "body", "UTF-8", "secret:/record/secret", "secret:string", "Exit on error");
+    Transform<StructuredRecord, StructuredRecord> exitTransform = new XMLParser(exitConfig);
+    exitTransform.initialize(new MockTransformContext());
+    MockEmitter<StructuredRecord> exitEmitter = new MockEmitter<>();
+    try {
+      exitTransform.transform(inputRecord, exitEmitter);
+      Assert.fail("Expected IllegalStateException on XXE payload in Exit on error mode");
+    } catch (IllegalStateException expected) {
+      Assert.assertTrue("Expected SAXException cause, got: " + expected.getCause(),
+                        expected.getCause() instanceof SAXException);
+      Assert.assertFalse(String.valueOf(expected.getMessage()).contains("SENSITIVE_SECRET_TOKEN"));
+    }
+    Assert.assertTrue(exitEmitter.getEmitted().isEmpty());
+
+    // Verify IGNORE_ON_ERROR drops the XXE record and continues parsing subsequent valid XML
+    XMLParser.Config ignoreConfig = new XMLParser.Config(
+      "body", "UTF-8", "secret:/record/secret", "secret:string", "Ignore error and continue");
+    Transform<StructuredRecord, StructuredRecord> ignoreTransform = new XMLParser(ignoreConfig);
+    ignoreTransform.initialize(new MockTransformContext());
+    MockEmitter<StructuredRecord> ignoreEmitter = new MockEmitter<>();
+    ignoreTransform.transform(inputRecord, ignoreEmitter);
+    ignoreTransform.transform(
+      StructuredRecord.builder(INPUT).set("offset", 2).set("body", "<record><secret>safe</secret></record>").build(),
+      ignoreEmitter);
+    Assert.assertTrue(ignoreEmitter.getErrors().isEmpty());
+    Assert.assertEquals(1, ignoreEmitter.getEmitted().size());
+    Assert.assertEquals("safe", ignoreEmitter.getEmitted().get(0).get("secret"));
+  }
+
+  @Test
+  public void testXIncludeDoesNotResolveExternalFile() throws Exception {
+    File secretFile = tmpFolder.newFile("xmlparser-xinclude.txt");
+    Files.write(secretFile.toPath(), "XINCLUDE_LEAKED_TOKEN".getBytes(StandardCharsets.UTF_8));
+
+    String xml = "<?xml version=\"1.0\"?>"
+      + "<record xmlns:xi=\"http://www.w3.org/2001/XInclude\">"
+      + "<secret><xi:include href=\"" + secretFile.toURI() + "\" parse=\"text\"/></secret>"
+      + "</record>";
+
+    XMLParser.Config config = new XMLParser.Config(
+      "body", "UTF-8", "secret:/record/secret", "secret:string", "Exit on error");
+    Transform<StructuredRecord, StructuredRecord> transform = new XMLParser(config);
+    transform.initialize(new MockTransformContext());
+
+    MockEmitter<StructuredRecord> emitter = new MockEmitter<>();
+    StructuredRecord inputRecord = StructuredRecord.builder(INPUT)
+      .set("offset", 1)
+      .set("body", xml)
+      .build();
+    transform.transform(inputRecord, emitter);
+
+    Assert.assertTrue(emitter.getErrors().isEmpty());
+    Assert.assertEquals(1, emitter.getEmitted().size());
+    String value = emitter.getEmitted().get(0).get("secret");
+    Assert.assertNotNull(value);
+    Assert.assertFalse("XInclude must not resolve external files", value.contains("XINCLUDE_LEAKED_TOKEN"));
+  }
+
+  @Test
+  public void testRejectsUnsafeLegacySecurityProperties() throws Exception {
+    XMLParser.Config config = new XMLParser.Config(
+      "body", "UTF-8", "title:/book/title", "title:string", "Exit on error");
+    setPluginProperties(config, ImmutableMap.of(
+      XmlSecurityUtils.ENABLE_EXTERNAL_GENERAL_ENTITIES, "true",
+      XmlSecurityUtils.ENABLE_EXTERNAL_PARAMETER_ENTITIES, "true",
+      XmlSecurityUtils.LOAD_EXTERNAL_DTD, "${loadDtd}",
+      XmlSecurityUtils.DISALLOW_DOCTYPE_DTD, "false"
+    ));
+
+    MockPipelineConfigurer configurer = new MockPipelineConfigurer(INPUT);
+    new XMLParser(config).configurePipeline(configurer);
+    FailureCollector collector = configurer.getStageConfigurer().getFailureCollector();
+    List<ValidationFailure> failures = collector.getValidationFailures();
+    Assert.assertEquals(4, failures.size());
+    Set<String> failingProps = failures.stream()
+      .map(f -> f.getCauses().get(0).getAttribute(CauseAttributes.STAGE_CONFIG))
+      .collect(Collectors.toSet());
+    Assert.assertTrue(failingProps.contains(XmlSecurityUtils.ENABLE_EXTERNAL_GENERAL_ENTITIES));
+    Assert.assertTrue(failingProps.contains(XmlSecurityUtils.ENABLE_EXTERNAL_PARAMETER_ENTITIES));
+    Assert.assertTrue(failingProps.contains(XmlSecurityUtils.LOAD_EXTERNAL_DTD));
+    Assert.assertTrue(failingProps.contains(XmlSecurityUtils.DISALLOW_DOCTYPE_DTD));
+
+    try {
+      new XMLParser(config).initialize(new MockTransformContext());
+      Assert.fail("Expected ValidationException in initialize for unsafe legacy XML properties");
+    } catch (ValidationException e) {
+      Assert.assertEquals(4, e.getFailures().size());
+    }
+
+    try {
+      new XMLParser(config).prepareRun(createMockStageSubmitterContext());
+      Assert.fail("Expected ValidationException in prepareRun for unsafe legacy XML properties");
+    } catch (ValidationException e) {
+      Assert.assertEquals(4, e.getFailures().size());
+    }
+  }
+
+  @Test
+  public void testRejectsMismatchedRawAndResolvedLegacyProperties() throws Exception {
+    XMLParser.Config rawUnsafeConfig = new XMLParser.Config(
+      "body", "UTF-8", "title:/book/title", "title:string", "Exit on error");
+    setPluginProperties(
+      rawUnsafeConfig,
+      ImmutableMap.of(XmlSecurityUtils.ENABLE_EXTERNAL_GENERAL_ENTITIES, "false"),
+      ImmutableMap.of(XmlSecurityUtils.ENABLE_EXTERNAL_GENERAL_ENTITIES, "${ext}"));
+    MockPipelineConfigurer rawConfigurer = new MockPipelineConfigurer(INPUT);
+    new XMLParser(rawUnsafeConfig).configurePipeline(rawConfigurer);
+    Assert.assertEquals(1, rawConfigurer.getStageConfigurer().getFailureCollector().getValidationFailures().size());
+
+    XMLParser.Config resolvedUnsafeConfig = new XMLParser.Config(
+      "body", "UTF-8", "title:/book/title", "title:string", "Exit on error");
+    setPluginProperties(
+      resolvedUnsafeConfig,
+      ImmutableMap.of(XmlSecurityUtils.DISALLOW_DOCTYPE_DTD, "false"),
+      Collections.emptyMap());
+    MockPipelineConfigurer resolvedConfigurer = new MockPipelineConfigurer(INPUT);
+    new XMLParser(resolvedUnsafeConfig).configurePipeline(resolvedConfigurer);
+    Assert.assertEquals(
+      1, resolvedConfigurer.getStageConfigurer().getFailureCollector().getValidationFailures().size());
+  }
+
+  @Test
+  public void testNullFailOnArrayDefaultsToFalse() throws Exception {
+    XMLParser.Config config = new XMLParser.Config(
+      "body", "UTF-8", "item:/items/item", "item:string", "Exit on error");
+    Field failOnArrayField = XMLParser.Config.class.getDeclaredField("failOnArray");
+    failOnArrayField.setAccessible(true);
+    failOnArrayField.set(config, null);
+
+    Transform<StructuredRecord, StructuredRecord> transform = new XMLParser(config);
+    transform.initialize(new MockTransformContext());
+
+    MockEmitter<StructuredRecord> emitter = new MockEmitter<>();
+    StructuredRecord inputRecord = StructuredRecord.builder(INPUT)
+      .set("offset", 1)
+      .set("body", "<items><item>first</item><item>second</item></items>")
+      .build();
+    transform.transform(inputRecord, emitter);
+
+    Assert.assertEquals(1, emitter.getEmitted().size());
+    Assert.assertEquals("first", emitter.getEmitted().get(0).get("item"));
+
+    failOnArrayField.set(config, Boolean.TRUE);
+    try {
+      transform.transform(inputRecord, new MockEmitter<>());
+      Assert.fail("Expected IllegalStateException when failOnArray is true on array XPath");
+    } catch (IllegalStateException expected) {
+      Assert.assertTrue(expected.getCause() instanceof IllegalArgumentException);
+    }
+  }
+
+  @Test
+  public void testAcceptsSafeLegacySecurityProperties() throws Exception {
+    XMLParser.Config config = new XMLParser.Config(
+      "body", "UTF-8", "title:/book/title", "title:string", "Exit on error");
+    setPluginProperties(config, ImmutableMap.of(
+      XmlSecurityUtils.ENABLE_EXTERNAL_GENERAL_ENTITIES, " FALSE ",
+      XmlSecurityUtils.ENABLE_EXTERNAL_PARAMETER_ENTITIES, "false",
+      XmlSecurityUtils.LOAD_EXTERNAL_DTD, "",
+      XmlSecurityUtils.DISALLOW_DOCTYPE_DTD, " TRUE "
+    ));
+
+    MockPipelineConfigurer configurer = new MockPipelineConfigurer(INPUT);
+    XMLParser parser = new XMLParser(config);
+    parser.configurePipeline(configurer);
+    Assert.assertTrue(configurer.getStageConfigurer().getFailureCollector().getValidationFailures().isEmpty());
+
+    parser.initialize(new MockTransformContext());
+    MockEmitter<StructuredRecord> emitter = new MockEmitter<>();
+    parser.transform(
+      StructuredRecord.builder(INPUT).set("offset", 1).set("body", "<book><title>A &amp; B</title></book>").build(),
+      emitter);
+    Assert.assertEquals(1, emitter.getEmitted().size());
+    Assert.assertEquals("A & B", emitter.getEmitted().get(0).get("title"));
+  }
+
+  private static StageSubmitterContext createMockStageSubmitterContext() {
+    FailureCollector collector = new MockFailureCollector();
+    return (StageSubmitterContext) Proxy.newProxyInstance(
+      StageSubmitterContext.class.getClassLoader(),
+      new Class<?>[]{StageSubmitterContext.class},
+      (proxy, method, args) -> "getFailureCollector".equals(method.getName()) ? collector : null);
+  }
+
+  private static void setPluginProperties(PluginConfig config, Map<String, String> props) throws Exception {
+    setPluginProperties(config, props, props);
+  }
+
+  private static void setPluginProperties(PluginConfig config, Map<String, String> resolvedProps,
+                                          Map<String, String> rawProps) throws Exception {
+    PluginProperties resolved = PluginProperties.builder().addAll(resolvedProps).build();
+    PluginProperties raw = PluginProperties.builder().addAll(rawProps).build();
+    Field propertiesField = PluginConfig.class.getDeclaredField("properties");
+    propertiesField.setAccessible(true);
+    propertiesField.set(config, resolved);
+    Field rawPropertiesField = PluginConfig.class.getDeclaredField("rawProperties");
+    rawPropertiesField.setAccessible(true);
+    rawPropertiesField.set(config, raw);
   }
 }
